@@ -1,6 +1,6 @@
 # CrowMakes NetPilot
 
-**Beta 0.1.1 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
+**Beta 0.1.2 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
 
 O NetPilot mede a ligação local, escolhe um servidor próximo e compara perfis de rede com o mesmo servidor. Mostra o débito e a ocupação do CPU em ponteiros, o jitter do último teste e uma classificação calculada no computador. Não exige conta de IA.
 
@@ -9,7 +9,8 @@ O NetPilot mede a ligação local, escolhe um servidor próximo e compara perfis
 1. [Descarrega o NetPilot](https://github.com/1987ODIN/CrowMakes-NetPilot/archive/refs/heads/main.zip), extrai e abre **Iniciar.cmd**. Revê o código antes de aceitar a elevação. Requer Windows x64.
 2. Escolhe a placa e clica em **Procurar servidor**. Após confirmação, o NetPilot reutiliza uma cópia verificada do Speedtest CLI 1.3.0 ou descarrega o ZIP diretamente da Ookla. Verifica os hashes SHA-256 do ZIP descarregado e do executável. Guarda o CLI em `%LOCALAPPDATA%\CrowMakes\NetPilot\Ookla-1.3.0`. O CLI corre como administrador.
 3. Se a janela da Ookla apresentar termos, lê e decide se aceitas. O CLI é um produto separado para uso pessoal não comercial. Se a transferência falhar, [obtém o CLI oficial](https://www.speedtest.net/apps/cli) e coloca o speedtest.exe da versão 1.3.0 x64 ao lado de NetPilot.ps1 na versão extraída. O ficheiro também será verificado. **Preparar Ookla** permite fazer esta etapa separadamente.
-4. Começa pelo modo 1. O modo 3 permite comparar o custo da moderação de interrupções no CPU com o Auto-Tuning atual.
+4. **Iniciar testes** procura automaticamente um servidor quando falta a seleção e pede confirmação antes de consumir tráfego. Se houver uma reposição pendente, a aplicação oferece recuperação. **Usar ID** permite indicar um servidor conhecido sem sondagens. Para a DIGI em Lisboa, por exemplo, usa 60452. O primeiro teste confirma o ID recebido.
+5. Começa pelo modo 1. O modo 3 permite comparar o custo da moderação de interrupções no CPU com o Auto-Tuning atual.
 
 Em alternativa, depois de rever [start.ps1](start.ps1), executa no Windows PowerShell. Este comando executa código remoto da versão atual do repositório. O iniciador verifica os hashes dos dois scripts descarregados. Os hashes estão no próprio iniciador e não substituem uma assinatura independente.
 
@@ -50,6 +51,6 @@ Os perfis afetam todo o Windows. Jogo usa disabled e Downloads usa normal. Autom
 
 Resultados locais em `%LOCALAPPDATA%\CrowMakes\NetPilot`. Os testes comunicam com a Ookla e os servidores selecionados. JSON e alguns CSV podem conter IPs e links de resultados. Evita publicá-los. **Copiar + ChatGPT** coloca na área de transferência uma pergunta e apenas os campos de resumo, sem IPs, identificadores de servidor ou links individuais. Abre o ChatGPT para colares, reveres e enviares manualmente. Os resultados ficam disponíveis em Resumo.csv, Testes.csv e CPU.csv.
 
-Estado de validação inicial: lógica testada com dados simulados e servidor TCP local. Validação da interface gráfica, do controlador e do CLI em Windows real pendente.
+Estado de validação inicial: lógica testada com dados simulados e servidor TCP local. Arranque, desenho dos controlos e transferência verificados no Windows. Falta a validação no controlador físico e nos testes externos com o CLI.
 
 O teste Windows em Actions abre e desenha a janela, verifica os controlos e valida o descarregamento da Ookla sem aceitar licenças nem executar medições externas.

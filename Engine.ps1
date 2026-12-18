@@ -225,9 +225,12 @@ function Discover {
     $pool=@()
     foreach($sv in ($res.servers | Select-Object -First 6)){
         try{
-            $addr=[Net.Dns]::GetHostAddresses($sv.host) | Where-Object AddressFamily -eq 'InterNetwork'|Select-Object -First 1
-            if(!$addr){continue}
+            $hostname=[string]$sv.host
             $port=8080
+            if($hostname -match '^([^:]+):([0-9]+)$'){$hostname=$Matches[1];$port=[int]$Matches[2]}
+            if(!$hostname){continue}
+            $addr=[Net.Dns]::GetHostAddresses($hostname) | Where-Object AddressFamily -eq 'InterNetwork'|Select-Object -First 1
+            if(!$addr){continue}
             if($sv.PSObject.Properties['port'] -and $sv.port){$port=[int]$sv.port}
             $pool+=@{Server=$sv;IP=$addr;Port=$port;Times=@()}
         }catch{continue}
@@ -269,7 +272,17 @@ function Main {
     if($mode -in 'auto','normal','disabled' -and (Test-Path $backup)){Status 'Recuperacao pendente'}
     if(Test-Path $backup){Restore-State;return}
     if($mode -eq 'restore'){return}
-    if($mode -in 'setup','scan'){
+    if($mode -in 'setup','scan','manual'){
+        if($mode -eq 'manual'){
+            if($serverId -lt 1){throw 'ID invalido'}
+            Prepare-Ookla
+            Wait-Link
+            $ips=@(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'})
+            if($ips.Count -ne 1){throw 'Seleciona a placa com um unico IPv4 ativo.'}
+            [pscustomobject]@{Id=$serverId;Nome='Manual';Local='ID fixo';TCPms=$null;Interface=$index;IPv4=$ips[0].IPAddress}|ConvertTo-Json|Set-Content "$root/servers" -Encoding UTF8
+            Status "Servidor manual $serverId. O ID sera verificado no teste."
+            return
+        }
         Prepare-Ookla
         if($mode -eq 'setup'){Status 'Speedtest pronto. Clica em Procurar servidor.';return}
         Discover
@@ -371,4 +384,4 @@ try{
 }
 }
 if($mode -eq 'library'){return}
-try{Main}catch{Status "ERRO $($_.InvocationInfo.ScriptLineNumber) - $($_.Exception.Message)";exit 1}
+try{Main;Set-Content "$root/done" 'ok'}catch{Status "ERRO $($_.InvocationInfo.ScriptLineNumber) - $($_.Exception.Message)";exit 1}

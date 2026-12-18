@@ -25,12 +25,13 @@ $engine=Join-Path $PSScriptRoot 'Engine.ps1'
 $script:exe=Join-Path $root 'Ookla-1.3.0\speedtest.exe'
 $script:worker=$null
 $script:closeAfter=$false
+$script:resume=''
 $script:report=''
 $script:values=@(0,0,0)
 $script:last=''
 $script:task=''
 $form=[Windows.Forms.Form]::new()
-$form.Text='CrowMakes NetPilot   /   0.1.1 beta'
+$form.Text='CrowMakes NetPilot   /   0.1.2 beta'
 $form.ClientSize=[Drawing.Size]::new(1000,744)
 $form.AutoScroll=$true
 $form.AutoScaleMode='None'
@@ -63,7 +64,8 @@ $intro=UI Label 26 58 942 26 '1    Escolhe a ligação e procura o servidor mais
 $ad=UI ComboBox 26 87 332 32
 $find=UI Button 367 84 182 32 'Procurar servidor'
 $find.BackColor='#116760'
-$dest=UI ComboBox 558 87 418 32
+$dest=UI ComboBox 558 87 310 32
+$manual=UI Button 874 84 102 32 'Usar ID'
 $cards=@(Get-NetAdapter -Physical|Where-Object Status -eq 'Up'|Sort-Object LinkSpeed -Descending)
 foreach($a in $cards){[void]$ad.Items.Add("$($a.Name)  ·  $($a.LinkSpeed)  ·  $($a.InterfaceDescription)")}
 if($cards.Count){$ad.SelectedIndex=0}
@@ -136,10 +138,29 @@ $folder.add_Click({Start-Process explorer.exe -ArgumentList "`"$root`""})
 $ookla.add_Click({Launch 'setup'})
 $chat.add_Click({try{[Windows.Forms.Clipboard]::SetText($script:report);Start-Process 'https://chatgpt.com/';$state.Text='Relatório copiado. Cola com Ctrl+V, revê e envia se quiseres.'}catch{Note $_.Exception.Message}})
 function Busy($busy){
-    foreach($b in $ad,$find,$dest,$sel,$go,$restore,$auto,$gaming,$normal,$game,$ookla){$b.Enabled=!$busy}
+    foreach($b in $ad,$find,$dest,$sel,$go,$restore,$auto,$gaming,$normal,$game,$ookla,$manual){$b.Enabled=!$busy}
     $stop.Enabled=$busy
 }
 Busy $false
+function Next-Step($requested,$pending,$selected){
+    if($pending -and $requested -ne 'restore'){return 'restore'}
+    if($requested -in '1','2','3','4' -and !$selected){return 'scan'}
+    return $requested
+}
+function Show-Servers {
+    $items=@(Get-Content "$root/servers" -Raw -Encoding UTF8|ConvertFrom-Json|ForEach-Object {$_})
+    if(!$items.Count -or !$items[0].Id){throw 'Sem resultados. Usa o botão Usar ID.'}
+    $script:servers=$items
+    $dest.Items.Clear()
+    foreach($sv in $items){
+        $label="#$($sv.Id)  $($sv.Nome) · $($sv.Local)"
+        if($null -ne $sv.TCPms){$label+=" · $($sv.TCPms) ms · MAD $($sv.MAD)"}
+        [void]$dest.Items.Add($label)
+    }
+    $dest.DropDownWidth=600
+    $dest.SelectedIndex=0
+    $state.Text="Servidor selecionado · $($dest.Text)"
+}
 function Launch($m){
     try{
         if($script:worker){return}
@@ -148,17 +169,27 @@ function Launch($m){
         $idx=$card.ifIndex
         $sid=0
         $proc=$game.Text.Trim() -replace '\.exe$',''
-        if($m -ne 'restore' -and (Test-Path "$root/Pendente.json")){Note 'Usa Recuperar após interrupção antes de continuar.';return}
+        $requested=$m
+        $m=Next-Step $requested (Test-Path "$root/Pendente.json") ($dest.SelectedIndex -ge 0)
+        if($m -eq 'restore' -and $requested -ne 'restore'){
+            if(!(Ask 'Há uma reposição pendente. Recuperar agora e continuar depois de verificar as definições?')){return}
+        }
         if($m -eq 'restore' -and !(Test-Path "$root/Pendente.json")){Note 'Sem recuperação pendente.';return}
         if($m -eq 'auto' -and $proc -notmatch '^[a-zA-Z0-9._ -]{1,60}$'){Note 'Indica o nome do jogo, sem a pasta.';return}
         if($m -ne 'auto'){$proc='cs2'}
-        if($m -in 'setup','scan'){
+        if($m -in 'setup','scan','manual'){
+            if($m -eq 'manual'){
+                Add-Type -AssemblyName Microsoft.VisualBasic
+                $idText=[Microsoft.VisualBasic.Interaction]::InputBox('Indica o ID numérico do servidor Ookla. Exemplo para DIGI Lisboa: 60452','Servidor manual').Trim()
+                if(!$idText){return}
+                if($idText -notmatch '^[1-9][0-9]{0,8}$'){Note 'ID inválido.';return}
+                $sid=[int]$idText
+            }
             $notice="O NetPilot usa o CLI oficial da Ookla para uso pessoal, não comercial. Se necessário, descarrega-o diretamente da Ookla e verifica o SHA-256. Poderá abrir uma janela para reveres os termos. O CLI será executado com permissões de administrador."
-            if($m -eq 'scan'){$notice+="`n`nConsultar a Ookla e comparar até seis servidores?"}else{$notice+="`n`nPreparar o Speedtest?"}
+            if($m -eq 'manual'){$notice+="`n`nUsar o servidor #$sid sem sondagem automática?"}elseif($m -eq 'scan'){$notice+="`n`nConsultar a Ookla e comparar até seis servidores?"}else{$notice+="`n`nPreparar o Speedtest?"}
             if(!(Ask $notice)){return}
-            if($m -eq 'scan'){$dest.Items.Clear()}
+            if($m -in 'scan','manual'){$dest.Items.Clear();Remove-Item "$root/servers" -ErrorAction SilentlyContinue}
         }elseif($m -in '1','2','3','4'){
-            if($dest.SelectedIndex -lt 0){Note 'Primeiro procura o servidor.';return}
             $sid=$script:servers[$dest.SelectedIndex].Id
             $gb=@(11,99,20,46)[$sel.SelectedIndex]
             if(!(Ask "Servidor $sid. Estimativa de $gb GB, variável com a ligação. Os testes saturam a rede e geram resultados na Ookla. Os modos Intel interrompem a ligação. Não uses durante uma transmissão ou sessão remota.`n`nIniciar e repor as definições no fim?")){return}
@@ -166,7 +197,8 @@ function Launch($m){
         }elseif($m -ne 'restore'){
             if(!(Ask 'Aplicar o perfil temporário ao TCP global? Pode alterar a velocidade de todas as aplicações.')){return}
         }
-        foreach($file in 'stop','live','ping','status','rank'){Remove-Item "$root/$file" -Force -ErrorAction SilentlyContinue}
+        foreach($file in 'done','stop','live','ping','status','rank'){Remove-Item "$root/$file" -Force -ErrorAction SilentlyContinue}
+        $script:resume=if($requested -ne $m){$requested}else{''}
         $script:task=$m
         foreach($gauge in $gauges){$gauge.Invalidate()}
         $script:last=''
@@ -177,6 +209,7 @@ function Launch($m){
         Busy $true
     }catch{Note $_.Exception.Message}
 }
+$manual.add_Click({Launch 'manual'})
 $find.add_Click({Launch 'scan'})
 $auto.add_Click({Launch 'auto'})
 $gaming.add_Click({Launch 'disabled'})
@@ -189,7 +222,9 @@ $form.add_FormClosing({param($sender,$e)
     if($script:worker){$e.Cancel=$true;$script:closeAfter=$true;Halt}
 })
 function Finish {
+    $script:worker.WaitForExit()
     $code=$script:worker.ExitCode
+    if(Test-Path "$root/done"){$code=0}else{$code=1}
     $script:values=@(0,0,0)
     foreach($gauge in $gauges){$gauge.Invalidate()}
     $script:worker=$null
@@ -198,11 +233,18 @@ function Finish {
         $errors=@(Get-Content "$root/status" -ErrorAction SilentlyContinue|Where-Object {$_ -like 'ERRO*'})
         if($errors.Count){$state.Text=$errors[-1]}else{$state.Text='Operação interrompida. Verifica engine.err nos resultados locais.'}
         if(Test-Path "$root/Pendente.json"){$script:closeAfter=$false;Note 'Reposição por verificar. Seleciona a placa original e usa Recuperar após interrupção.'}
-    }elseif($script:task -eq 'scan' -and (Test-Path "$root/servers")){
-        $script:servers=@(Get-Content "$root/servers" -Raw|ConvertFrom-Json|ForEach-Object {$_})
-        foreach($sv in $script:servers){[void]$dest.Items.Add("$($sv.Nome) · $($sv.Local) #$($sv.Id) · $($sv.TCPms) ms · MAD $($sv.MAD)")}
-        $dest.DropDownWidth=600
-        $dest.SelectedIndex=0
+        if($script:task -eq 'scan'){$state.Text+='  |  Podes indicar o servidor em Usar ID.'}
+    }elseif($script:task -in 'scan','manual'){
+        Show-Servers
+    }elseif($script:task -eq 'restore'){
+        if(Test-Path "$root/Pendente.json"){$state.Text='Recuperação incompleta. Verifica engine.err.';return}
+        $state.Text='Configuração reposta. Podes iniciar os testes.'
+    }
+    $next=$script:resume
+    $script:resume=''
+    if($next -and $code -eq 0 -and !$script:closeAfter -and !(Test-Path "$root/stop")){
+        Launch $next
+        return
     }
     if($script:task -in '1','2','3','4' -and (Test-Path "$root/rank")){
         $rank=@(Get-Content "$root/rank" -Raw|ConvertFrom-Json|ForEach-Object {$_})
@@ -249,12 +291,30 @@ if($SmokeTest){
     $img=[Drawing.Bitmap]::new($form.Width,$form.Height)
     $form.DrawToBitmap($img,$form.ClientRectangle)
     if($gauges.Count -ne 3 -or $grid.Columns.Count -ne 10 -or $sel.Items.Count -ne 4){throw 'Incomplete form'}
+    if((Next-Step '1' $true $false) -ne 'restore' -or (Next-Step '1' $false $false) -ne 'scan' -or (Next-Step '1' $false $true) -ne '1'){throw 'Invalid order'}
+    $root=Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+    [void][IO.Directory]::CreateDirectory($root)
+    try{
+        '[{"Id":60452,"Nome":"DIGI","Local":"Lisboa","TCPms":1.5,"MAD":0.1},{"Id":1249,"Nome":"NOS","Local":"Lisboa"}]'|Set-Content "$root/servers"
+        Show-Servers
+        if($dest.SelectedIndex -ne 0 -or $dest.Items.Count -ne 2 -or $script:servers[0].Id -ne 60452){throw 'Automatic selection failed'}
+        '{"Id":1249,"Nome":"Manual","Local":"ID"}'|Set-Content "$root/servers"
+        Show-Servers
+        if($dest.SelectedIndex -ne 0 -or $dest.Items.Count -ne 1 -or $script:servers[0].Id -ne 1249){throw 'Manual selection failed'}
+        Write-Host 'Recovery routing, automatic and manual server selection OK'
+    }finally{Remove-Item $root -Recurse -Force}
     $img.Dispose()
     $form.Close()
     $guard.ReleaseMutex()
     $guard.Dispose()
     Write-Host 'NetPilot window, controls and gauge rendering OK'
     return
+}
+if(Test-Path "$root/Pendente.json"){
+    $form.add_Shown({
+        $state.Text='A sessão anterior ficou interrompida. Recupera as definições antes de continuar.'
+        if(Ask 'Foi detetada uma sessão interrompida. Repor as definições anteriores agora?'){Launch 'restore'}
+    })
 }
 $timer.Start()
 try{[void]$form.ShowDialog()}finally{$timer.Stop();$guard.ReleaseMutex();$guard.Dispose()}
