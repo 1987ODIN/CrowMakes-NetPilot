@@ -51,3 +51,5 @@ Os perfis afetam todo o Windows. Jogo usa disabled e Downloads usa normal. Autom
 Resultados locais em `%LOCALAPPDATA%\CrowMakes\NetPilot`. Os testes comunicam com a Ookla e os servidores selecionados. JSON e alguns CSV podem conter IPs e links de resultados. Evita publicá-los. **Copiar + ChatGPT** coloca na área de transferência uma pergunta e apenas os campos de resumo, sem IPs, identificadores de servidor ou links individuais. Abre o ChatGPT para colares, reveres e enviares manualmente. Os resultados ficam disponíveis em Resumo.csv, Testes.csv e CPU.csv.
 
 Estado de validação inicial: lógica testada com dados simulados e servidor TCP local. Validação da interface gráfica, do controlador e do CLI em Windows real pendente.
+
+O teste Windows em Actions abre e desenha a janela, verifica os controlos e valida o descarregamento da Ookla sem aceitar licenças nem executar medições externas.
