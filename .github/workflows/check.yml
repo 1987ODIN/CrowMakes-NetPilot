@@ -25,3 +25,16 @@ jobs:
           Add-Content $exe 'corrupt'
           if(Valid-Ookla $exe){throw 'tamper'}
           Write-Host 'Download, cache, tamper detection OK'
+      - name: Run bootstrap from the exact test commit
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $url="https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA"
+          $boot=Invoke-RestMethod "$url/start.ps1"
+          $boot=$boot.Replace('/main',"/$env:GITHUB_SHA")
+          $boot=$boot.Replace('Start-Process powershell.exe -ArgumentList','Start-Process powershell.exe -Wait -PassThru -ArgumentList')
+          $boot=$boot.Replace('$entry`""','$entry`" -SmokeTest"')
+          if(!$boot.Contains(' -SmokeTest')){throw 'Missing UI smoke switch'}
+          $child=Invoke-Expression $boot
+          if($child.ExitCode -ne 0){throw 'Launch failed'}
+          Write-Host 'Bootstrap hashes and launch OK'
