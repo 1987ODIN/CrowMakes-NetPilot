@@ -5,8 +5,8 @@
     [IO.Directory]::CreateDirectory($folder)|Out-Null
     $base='https://raw.githubusercontent.com/1987ODIN/CrowMakes-NetPilot/main'
     $files=@{
-        'NetPilot.ps1'='35f705f247e67c0d822ae682feaaf096a75a30b707c7af567d766b9b0d54570e'
-        'Engine.ps1'='88e8c1aa614c800c3c2a36721cf2ec3a28240426533ae529ceffb8851981811d'
+        'NetPilot.ps1'='301b14c7cf57c8258bd3b6fc398476f87628b78b77cee9d965cfdea963f0e865'
+        'Engine.ps1'='2ec9e4d82586fde8083e96b928400c9074090bc2a298b678182f1f0a09bce40f'
     }
     foreach($name in $files.Keys){
         $path=Join-Path $folder $name

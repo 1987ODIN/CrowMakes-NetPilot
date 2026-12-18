@@ -31,6 +31,7 @@ jobs:
           [void][IO.Directory]::CreateDirectory($root)
           $exe=Join-Path $root 'ookla\speedtest.exe'
           . .\Engine.ps1 -root $root -exe $exe -mode library
+          $nic=@{InterfaceGuid='test'}; Init-Sampler; [void]$cpuReader.Read(); Start-Sleep -Milliseconds 250; if([double]::IsNaN($cpuReader.Read())){throw 'Engine CPU invalid'}
           Install-Ookla
           if(!(Valid-Ookla $exe)){throw 'Invalid hash'}
           $time=(Get-Item $exe).LastWriteTimeUtc

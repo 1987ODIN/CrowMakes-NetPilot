@@ -1,4 +1,4 @@
-param([string]$driverOn='',[string]$driverRate='',[string]$cardGuid='',[int]$expected=0,[string]$root,[string]$mode,[int]$index,[string]$exe,[int]$serverId=0)
+param([switch]$detailed,[string]$driverOn='',[string]$driverRate='',[string]$cardGuid='',[int]$expected=0,[string]$root,[string]$mode,[int]$index,[string]$exe,[int]$serverId=0)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2
 $levels='disabled','highlyrestricted','restricted','normal','experimental'
@@ -106,31 +106,71 @@ function Summary([switch]$Preview) {
         if($rank[0].SemDados){Write-Warning 'Faltam medicoes de perda de pacotes.'}
     }else{Write-Warning 'Sem perfil completo livre de perdas observadas.'}
 }
+function Init-Sampler {
+    if(!('NetPilotCpu' -as [type])){
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class NetPilotCpu {
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle,out long kernel,out long user);
+    long prevIdle,prevTime;
+    public double Read(){
+        long idle,k,u;
+        if(!GetSystemTimes(out idle,out k,out u))return double.NaN;
+        long total=k+u;
+        double result=double.NaN;
+        if(prevTime>0 && total>prevTime)result=Math.Max(0,Math.Min(100,100.0*(1.0-(double)(idle-prevIdle)/(total-prevTime))));
+        prevTime=total; prevIdle=idle;
+        return Math.Round(result,2);
+    }
+}
+'@
+    }
+    $script:cpuReader=[NetPilotCpu]::new()
+    $script:adapterReader=[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {$_.Id.Trim('{}') -eq ([string]$nic.InterfaceGuid).Trim('{}')} | Select-Object -First 1
+}
 function Sample-Cpu($phase){
-    $stat=Get-NetAdapterStatistics -Name ([WildcardPattern]::Escape($nic.Name))
     $time=[datetime]::UtcNow
-    $proc=@(Get-Process -Name obs64,obs32 -ErrorAction SilentlyContinue)
+    if($adapterReader){
+        $stats=$adapterReader.GetIPv4Statistics()
+        $sent=$stats.BytesSent
+        $received=$stats.BytesReceived
+    }else{
+        $stats=Get-NetAdapterStatistics -Name ([WildcardPattern]::Escape($nic.Name))
+        $sent=$stats.SentBytes
+        $received=$stats.ReceivedBytes
+    }
     $obs=$null
-    if($proc.Count){$obs=($proc|Measure-Object -Property CPU -Sum).Sum}
-    $cpu=@(Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor)
-    $sum=$cpu|Where-Object Name -eq '_Total'
-    $cores=@($cpu|Where-Object Name -ne '_Total')
-    if(!$sum -or !$cores.Count){throw 'Contadores de CPU indisponiveis.'}
+    foreach($app in $tracker.ObsApps){
+        try{if(!$app.HasExited){$obs+=$app.TotalProcessorTime.TotalSeconds}}catch{}
+    }
+    $peak=$dpc=$irq=$interrupts=$null
+    $util=$cpuReader.Read()
+    if($detailed){
+        $peak=0
+        foreach($part in (Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor)){
+            if($part.Name -eq '_Total'){
+                $dpc=$part.PercentDPCTime
+                $irq=$part.PercentInterruptTime
+                $interrupts=$part.InterruptsPersec
+            }elseif($part.PercentProcessorTime -gt $peak){$peak=$part.PercentProcessorTime}
+        }
+    }
     $prev=$tracker.Prev
-    $tracker.Prev=@{Time=$time;Tx=$stat.SentBytes;Rx=$stat.ReceivedBytes;Obs=$obs}
+    $tracker.Prev=@{Time=$time;Tx=$sent;Rx=$received;Obs=$obs}
     if(!$prev){return}
     $sec=($time-$prev.Time).TotalSeconds
-    if($sec -lt 0.1){return}
-    $tx=[math]::Round(([double]$stat.SentBytes-$prev.Tx)*8/1e6/$sec,2)
-    $rx=[math]::Round(([double]$stat.ReceivedBytes-$prev.Rx)*8/1e6/$sec,2)
+    if($sec -lt 0.1 -or [double]::IsNaN($util)){return}
+    $tx=[math]::Round(([double]$sent-$prev.Tx)*8/1e6/$sec,2)
+    $rx=[math]::Round(([double]$received-$prev.Rx)*8/1e6/$sec,2)
     $obsPct=$null
-    if($null -ne $obs -and $null -ne $prev.Obs -and $obs -ge $prev.Obs){$obsPct=[math]::Round(($obs-$prev.Obs)*100/$sec/$cores.Count,2)}
+    if($null -ne $obs -and $null -ne $prev.Obs -and $obs -ge $prev.Obs){$obsPct=[math]::Round(($obs-$prev.Obs)*100/$sec/[Environment]::ProcessorCount,2)}
     if($phase -eq 'Teste'){
         if($tx -gt 50 -and $tx -gt 2*$rx){$phase='UL'}
         elseif($rx -gt 50 -and $rx -gt 2*$tx){$phase='DL'}
         else{$phase='Mista'}
     }
-    [pscustomobject]@{Teste=$k;Perfil=$profile;HoraUTC=$time.ToString('o');Fase=$phase;TxMbps=$tx;RxMbps=$rx;CPU=$sum.PercentProcessorTime;NucleoMax=($cores|Measure-Object PercentProcessorTime -Maximum).Maximum;DPC=$sum.PercentDPCTime;IRQ=$sum.PercentInterruptTime;InterrupcoesSeg=$sum.InterruptsPersec;OBS=$obsPct}
+    [pscustomobject]@{Teste=$k;Perfil=$profile;HoraUTC=$time.ToString('o');Fase=$phase;TxMbps=$tx;RxMbps=$rx;CPU=$util;NucleoMax=$peak;DPC=$dpc;IRQ=$irq;InterrupcoesSeg=$interrupts;OBS=$obsPct}
 }
 function Mean-Field($list,$field){
     if(!$list){return}
@@ -138,7 +178,8 @@ function Mean-Field($list,$field){
     if($vals.Count){return [math]::Round(($vals|Measure-Object -Property $field -Average).Average,2)}
 }
 function Collect-Run {
-    $tracker=@{Prev=$null}
+    Init-Sampler
+    $tracker=@{Prev=$null;ObsApps=@(Get-Process -Name obs64,obs32 -ErrorAction SilentlyContinue)}
     $samples=@()
     Sample-Cpu 'Base'
     for($i=0;$i -lt 4;$i++){Start-Sleep -Milliseconds 1000;$samples+=@(Sample-Cpu 'Base')}
@@ -146,6 +187,7 @@ function Collect-Run {
     $path="$dir\$k.json"
     $job=Start-Process -FilePath $exe -ArgumentList @('-s',$serverId,'-i',$ip[0].IPAddress,'-f','json','--progress=no') -RedirectStandardOutput $path -RedirectStandardError "$dir\$k-erro.txt" -NoNewWindow -PassThru
     try{
+        [IO.File]::WriteAllText("$root/ookpid",[string]$job.Id)
         $timer=[Diagnostics.Stopwatch]::StartNew()
         while(!$job.WaitForExit(1000)){
             if($timer.Elapsed.TotalSeconds -gt 180){throw 'Ookla excedeu 180 segundos.'}
@@ -153,12 +195,13 @@ function Collect-Run {
             $point=Sample-Cpu 'Teste'
             if($point){
                 $samples+=@($point)
-                "$($point.RxMbps)|$($point.TxMbps)|$($point.CPU)|$($point.OBS)" | Set-Content "$root/live" -Encoding ASCII -ErrorAction SilentlyContinue
             }
         }
         $job.WaitForExit()
     }finally{
         if(!$job.HasExited){$job.Kill()}
+        [IO.File]::Delete("$root/ookpid")
+        foreach($o in $tracker.ObsApps){$o.Dispose()}
         $samples | Export-Csv "$dir\CPU.csv" -Append -UseCulture -NoTypeInformation -Encoding UTF8
     }
     $json=Get-Content $path -Raw | ConvertFrom-Json
@@ -177,7 +220,7 @@ function Measure-Run($k,$profile,$round){
     $active=@($dl)+@($ul)
     if(!$ul.Count -or !$dl.Count){Write-Warning 'Fase sem amostras de CPU. Consulta CPU.csv.'}
     $peak=$null
-    if($active.Count){$peak=($active|Measure-Object NucleoMax -Maximum).Maximum}
+    if($detailed -and $active.Count){$peak=($active|Measure-Object NucleoMax -Maximum).Maximum}
     if($v.server.id -ne $serverId -or $v.interface.internalIp -ne $ip[0].IPAddress){throw 'Servidor ou interface inesperados.'}
     $d=$v.download.latency
     $u=$v.upload.latency

@@ -66,7 +66,13 @@ $view=UI ComboBox 355 16 125 30
 $view.Items.AddRange([object[]]@('Ponteiros','Gráficos'))
 $view.SelectedIndex=0
 $view.add_SelectedIndexChanged({foreach($chart in $charts){$chart.Dial=($view.SelectedIndex -eq 0);$chart.Invalidate()}})
-$intro=UI Label 26 58 942 26 '1    Escolhe a ligação e procura o servidor mais estável antes de comparar os perfis.'
+$interval=UI ComboBox 630 52 162 25 ''
+$interval.Items.AddRange([object[]]@('Rápido · 125 ms','Normal · 250 ms','Leve · 1 s','Pausa visual'))
+$interval.SelectedIndex=1
+$unit=UI ComboBox 800 52 176 25 ''
+$unit.Items.AddRange([object[]]@('Mbps','KB/s e MB/s'))
+$unit.SelectedIndex=0
+$intro=UI Label 26 58 595 26 'Medição local do Windows    /    Ritmo e unidades dos medidores'
 $ad=UI ComboBox 26 87 332 32
 $find=UI Button 367 84 182 32 'Procurar servidor'
 $find.BackColor='#116760'
@@ -119,6 +125,14 @@ public class NetPilotMeter {
 public class NetPilotChart:Control {
     public Color Accent;
     public string Caption,Unit;
+    public bool Bytes;
+    string Display(double v){
+        if(!Processor && Bytes){
+            if(v<8)return (v*125).ToString("N1")+" KB/s";
+            return (v/8).ToString("N2")+" MB/s";
+        }
+        return v.ToString("N1")+" "+Unit;
+    }
     public bool Processor, Dial=true; public double Capacity=2500;
     double[] data=new double[120];
     int count;
@@ -142,7 +156,9 @@ public class NetPilotChart:Control {
     public void Push(double v){
         if(double.IsInfinity(v) || v<0 || v>1e9)v=double.NaN;
         if(Processor && v>100)v=100;
-        Array.Copy(data,1,data,0,119);data[119]=v;count=Math.Min(120,count+1);Invalidate();
+        bool same=count>0 && Math.Round(data[119],Bytes?4:1).Equals(Math.Round(v,Bytes?4:1));
+        Array.Copy(data,1,data,0,119);data[119]=v;count=Math.Min(120,count+1);
+        if(!Dial || !same)Invalidate();
     }
     protected override void OnPaint(PaintEventArgs ev){
         Graphics g=ev.Graphics;
@@ -170,17 +186,17 @@ public class NetPilotChart:Control {
                         g.DrawLine(line,155,113,(int)(155+84*Math.Cos(a)),(int)(113+84*Math.Sin(a)));
                         g.FillEllipse(brush,150,108,10,10);
                     }
-                    string label=valid?data[119].ToString("N1")+" "+Unit:"—";
+                    string label=valid?Display(data[119]):"—";
                     using(var bg=new SolidBrush(BackColor))g.FillRectangle(bg,75,63,160,29);
                     g.DrawString(label,font,Brushes.White,155f,64f,fmt);
                     g.DrawString(Caption,Font,brush,155f,130f,fmt);
                     g.DrawString("0",Font,Brushes.LightGray,35f,102f,fmt);
-                    g.DrawString(limit.ToString("N0"),Font,Brushes.LightGray,275f,102f,fmt);
+                    g.DrawString((Bytes && !Processor?limit/8:limit).ToString("N0"),Font,Brushes.LightGray,275f,102f,fmt);
                 }
                 return;
             }
             g.DrawString(Caption,Font,brush,10,7);
-            string value=count==0||double.IsNaN(data[119])?"—":data[119].ToString("N1")+" "+Unit;
+            string value=count==0||double.IsNaN(data[119])?"—":Display(data[119]);
             g.DrawString(value,font,Brushes.White,8,26);
             for(int i=0;i<5;i++)g.DrawLine(grid,12,60+i*18,298,60+i*18);
             for(int i=0;i<=6;i++)g.DrawLine(grid,12+i*47.66f,60,12+i*47.66f,132);
@@ -189,7 +205,7 @@ public class NetPilotChart:Control {
                 g.DrawLine(line,12+(i-1)*286f/119,(float)(132-72*data[i-1]/max),12+i*286f/119,(float)(132-72*data[i]/max));
             }
             g.DrawString("120 amostras",Font,Brushes.LightGray,10,134);
-            var legend="0 – "+max.ToString("N0")+" "+Unit;
+            var legend="0 – "+Display(max);
             g.DrawString(legend,Font,Brushes.LightGray,299-g.MeasureString(legend,Font).Width,134);
         }
     }
@@ -220,7 +236,21 @@ function Select-Meter {
 Select-Meter
 $ad.add_SelectedIndexChanged({Select-Meter})
 $plotTimer=[Windows.Forms.Timer]::new()
-$plotTimer.Interval=125
+$plotTimer.Interval=250
+$interval.add_SelectedIndexChanged({
+    if($interval.SelectedIndex -eq 3){$plotTimer.Stop();return}
+    $plotTimer.Interval=@(125,250,1000)[$interval.SelectedIndex]
+    Select-Meter
+    [void]$meter.Read()
+    if(!$script:wide){$plotTimer.Start()}
+})
+$unit.add_SelectedIndexChanged({
+    foreach($panel in $charts){$panel.Bytes=($unit.SelectedIndex -eq 1);$panel.Invalidate()}
+})
+$form.add_Resize({
+    if($form.WindowState -eq 'Minimized'){$plotTimer.Stop()}
+    elseif(!$script:wide -and $interval.SelectedIndex -ne 3 -and !$plotTimer.Enabled -and $form.Visible){$plotTimer.Start()}
+})
 $plotTimer.add_Tick({
     try{
         $sample=$meter.Read()
@@ -229,7 +259,10 @@ $plotTimer.add_Tick({
 })
 $line=UI Label 26 298 948 22 'Último teste   /   Ping —    Jitter em repouso —    Download —    Upload —'
 $line.ForeColor='#58E4C0'
-$hint=UI Label 26 321 950 26 'Jitter é a variação do atraso entre medições. Quanto menor, mais regular é a resposta. Amostragem local a cada 125 ms.'
+$hint=UI Label 26 321 375 26 'Jitter mede a variação do atraso.'
+$cost=UI Label 404 321 425 26 'CPU · NetPilot —   /   Speedtest —'
+$detail=UI CheckBox 840 319 135 26 'DPC e IRQ'
+$detail.Checked=$false
 $hint.ForeColor='#ADC3DD'
 $sel=UI ComboBox 26 357 345 34
 $script:counts=@(5)
@@ -287,8 +320,9 @@ function Fit-Rows([int]$num){
 }
 function Toggle-Table {
     $script:wide=!$script:wide
+    if($script:wide){$plotTimer.Stop()}elseif($interval.SelectedIndex -ne 3){$plotTimer.Start()}
     $form.SuspendLayout()
-    foreach($part in ($charts+@($line,$hint))){$part.Visible=!$script:wide}
+    foreach($part in ($charts+@($line,$hint,$cost,$detail))){$part.Visible=!$script:wide}
     $delta=if($script:wide){-220}else{220}
     foreach($item in $sel,$go,$stop,$restore,$state,$expand){$item.Top+=$delta}
     $grid.SetBounds($grid.Left,($grid.Top+$delta),$grid.Width,($grid.Height-$delta))
@@ -426,7 +460,7 @@ function Wizard {
 
 $ad.add_SelectedIndexChanged({Refresh-Plans})
 function Busy($busy){
-    foreach($b in $ad,$find,$dest,$sel,$go,$restore,$off,$normal,$ookla,$manual){$b.Enabled=!$busy}
+    foreach($b in $detail,$ad,$find,$dest,$sel,$go,$restore,$off,$normal,$ookla,$manual){$b.Enabled=!$busy}
     $stop.Enabled=$busy
     if($busy){$applyNic.Enabled=$undoNic.Enabled=$driverList.Enabled=$false}
     elseif($script:cap){Update-Driver}else{$applyNic.Enabled=$undoNic.Enabled=$driverList.Enabled=$false}
@@ -460,7 +494,7 @@ function Launch($m){
         $idx=$card.ifIndex
         $sid=0
         $expected=0
-        $driverArgs=''
+        $driverArgs=if($detail.Checked){' -detailed'}else{''}
         $requested=$m
         $m=Next-Step $requested (Test-Path "$root/Pendente.json") ($dest.SelectedIndex -ge 0)
         if($m -eq 'restore' -and $requested -ne 'restore'){
@@ -506,7 +540,7 @@ function Launch($m){
         }elseif($m -ne 'restore'){
             if(!(Ask "Definir o Auto-Tuning global como $m? O valor mantém-se após fechar a aplicação e afeta as transferências TCP.")){return}
         }
-        foreach($file in 'done','stop','live','ping','status','rank'){Remove-Item "$root/$file" -Force -ErrorAction SilentlyContinue}
+        foreach($file in 'ookpid','done','stop','live','ping','status','rank'){Remove-Item "$root/$file" -Force -ErrorAction SilentlyContinue}
         $script:resume=if($requested -ne $m){$requested}else{''}
         $script:task=$m
         $script:last=''
@@ -561,7 +595,7 @@ function Finish {
         Launch $next
         return
     }
-    if($script:task -in '1','2','3','4' -and (Test-Path "$root/rank")){
+    if($script:task -in '1','2','3','4' -and [IO.File]::Exists("$root/rank")){
         $rank=@(Get-Content "$root/rank" -Raw|ConvertFrom-Json|ForEach-Object {$_})
         Fill-Table $rank
         $need=$script:counts[$sel.SelectedIndex]
@@ -576,20 +610,64 @@ function Finish {
     if($script:closeAfter){$form.Close()}
     elseif($script:task -eq 'restore' -and !$code){Wizard}
 }
+$selfProc=[Diagnostics.Process]::GetCurrentProcess()
+$script:prevCosts=@{}
+$clock=[Diagnostics.Stopwatch]::StartNew()
+$script:since=0
+function Read-Costs {
+    $now=$clock.Elapsed.TotalSeconds
+    if($now-$script:since -lt 1.8){return}
+    $cpuTime=0.0
+    $speed='—'
+    $current=@{}
+    $cli=$null
+    try{
+        if([IO.File]::Exists("$root/ookpid")){
+            $cli=[Diagnostics.Process]::GetProcessById([int][IO.File]::ReadAllText("$root/ookpid"))
+            if($cli.ProcessName -ne 'speedtest'){$cli.Dispose();$cli=$null}
+        }
+    }catch{}
+    foreach($app in @($selfProc,$script:worker,$cli)){
+        if(!$app){continue}
+        try{
+            $key=[string]$app.Id
+            $seconds=$app.TotalProcessorTime.TotalSeconds
+            $current[$key]=$seconds
+            if($script:prevCosts.ContainsKey($key)){
+                $pct=100*($seconds-$script:prevCosts[$key])/(($now-$script:since)*[Environment]::ProcessorCount)
+                if($app -eq $cli){$speed=('{0:N2}%' -f $pct)}else{$cpuTime+=$pct}
+            }
+        }catch{}
+    }
+    if($cli){$cli.Dispose()}
+    if($script:since -gt 0){$cost.Text=('CPU · NetPilot {0:N2}%    /    Speedtest {1}' -f $cpuTime,$speed)}
+    $script:prevCosts=$current
+    $script:since=$now
+}
+function Read-Changed($file){
+    $path=Join-Path $root $file
+    if(![IO.File]::Exists($path)){return}
+    $ticks=[IO.File]::GetLastWriteTimeUtc($path).Ticks
+    if($script:changes[$file] -eq $ticks){return}
+    $data=[IO.File]::ReadAllLines($path)
+    if($data.Count){$script:changes[$file]=$ticks;return $data[-1]}
+}
+$script:changes=@{}
 $timer=[Windows.Forms.Timer]::new()
 $timer.Interval=500
 $timer.add_Tick({
+    Read-Costs
     if(!$script:worker){return}
     try{
-        $msg=Get-Content "$root/status" -Tail 1 -ErrorAction SilentlyContinue
+        $msg=Read-Changed "status"
         if($msg -and $msg -ne $script:last){$script:last=$msg;$state.Text=$msg}
-        $txt=Get-Content "$root/ping" -Tail 1 -ErrorAction SilentlyContinue
+        $txt=Read-Changed "ping"
         if($txt){
             $a=$txt -split '\|'
             $line.Text="Último teste   /   Ping $($a[0]) ms     ·     Jitter em repouso $($a[1]) ms     ·     Download $($a[2]) ms     ·     Upload $($a[3]) ms"
         }
         if($script:worker.HasExited){Finish;return}
-        if($script:task -in '1','2','3','4' -and (Test-Path "$root/rank")){
+        if($script:task -in '1','2','3','4' -and [IO.File]::Exists("$root/rank")){
             $stamp=[IO.File]::GetLastWriteTimeUtc("$root/rank").Ticks
             if($stamp -ne $script:seen){
                 try{
@@ -616,7 +694,22 @@ if($SmokeTest){
     if($charts[0].Dial){throw 'Chart selector failed'}
     $view.SelectedIndex=0
     if(!$charts[0].Dial){throw 'Dial selector failed'}
+    $unit.SelectedIndex=1
+    $form.DrawToBitmap($img,$form.ClientRectangle)
+    $unit.SelectedIndex=0
     Write-Host 'Both views OK'
+    foreach($rate in @(0,1,2,3)){
+        $interval.SelectedIndex=$rate
+        $time0=$selfProc.TotalProcessorTime.TotalMilliseconds
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        while($watch.ElapsedMilliseconds -lt 3000){
+            [Windows.Forms.Application]::DoEvents()
+            [Threading.Thread]::Sleep(12)
+        }
+        $used=$selfProc.TotalProcessorTime.TotalMilliseconds-$time0
+        Write-Host "NetPilot CPU mode $rate = $used ms in 3s"
+    }
+    $plotTimer.Stop()
     $surface=[Drawing.Bitmap]::new(310,158)
     $probe=$charts[0]
     $savedLimit=$probe.Capacity
