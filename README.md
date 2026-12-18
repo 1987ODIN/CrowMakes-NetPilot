@@ -1,8 +1,8 @@
 # CrowMakes NetPilot
 
-**Beta 0.2.0 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
+**Beta 0.3.0 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
 
-O NetPilot mede a ligação local, escolhe um servidor próximo e compara perfis de rede com o mesmo servidor. Mostra o débito e a ocupação do CPU em ponteiros, o jitter do último teste e uma classificação calculada no computador. Não exige conta de IA.
+O NetPilot mede a ligação local, escolhe um servidor próximo e compara perfis de rede com o mesmo servidor. Mostra o débito e a ocupação do CPU em ponteiros ou gráficos, o jitter do último teste e uma classificação calculada no computador. Não exige conta de IA.
 
 ## Abrir
 
@@ -18,7 +18,7 @@ Em alternativa, depois de rever [start.ps1](start.ps1), executa no Windows Power
 irm https://raw.githubusercontent.com/1987ODIN/CrowMakes-NetPilot/main/start.ps1 | iex
 ```
 
-A política de execução é alterada apenas nos processos lançados. Não há instalação de serviços, tarefas de arranque ou alterações permanentes à política. O modo automático exige que deixes a janela aberta.
+A política de execução é alterada apenas nos processos lançados. Não há instalação de serviços, tarefas de arranque ou alterações permanentes à política.
 
 ## Comparar
 
@@ -39,19 +39,21 @@ A pesquisa consulta a lista da Ookla e mede ligações TCP a até seis destinos.
 
 Jitter mede a variação do atraso. Uma resposta regular pode ainda ser lenta. A coluna +ms indica o maior aumento da latência entre download e upload face ao repouso, com mínimo zero. Jit. ms mostra o maior jitter das três fases. A tabela usa medianas entre rondas para a rede e médias para o CPU. Perdas conta testes com perda detetada. Os resultados de uma ronda são exploratórios.
 
-A classificação privilegia séries completas, menos medições com perdas e menos dados em falta. A velocidade vale até 30 pontos ao atingir 85% do melhor débito observado no sentido mais lento da mesma série. O atraso adicional vale 45, o jitter 15 e a latência em repouso 10. Cada parcela temporal é dividida por 1 + medição/referência, com referências de 3, 0,5 e 2 ms. A pontuação só compara perfis da mesma série. O CPU aparece à parte. Se dois perfis forem próximos, compara a carga de CPU a velocidades semelhantes. O teste não mede o desempenho do jogo.
+A classificação privilegia séries completas, menos medições com perdas e menos dados em falta. A velocidade vale até 30 pontos ao atingir 85% do melhor débito observado no sentido mais lento da mesma série. O atraso adicional vale 45, o jitter 15 e a latência em repouso 10. Cada parcela temporal é dividida por 1 + medição/referência, com referências de 3, 0,5 e 2 ms. A pontuação só compara perfis da mesma série. O CPU aparece à parte. Se dois perfis forem próximos, compara a carga de CPU a velocidades semelhantes.
 
-Os ponteiros mostram amostras locais durante cada Speedtest, incluindo tráfego de outras aplicações. A tabela usa os resultados da Ookla. CPU.csv inclui CPU total, pico por processador lógico, interrupções, DPC, OBS e tráfego por intervalo. DL/UL exigem mais de 50 Mbps e o dobro do sentido oposto. Campos vazios indicam falta de amostras. O CPU é medido em utilização percentual, não em watts. Para comparar OBS, repete com a mesma gravação local e verifica também os fotogramas perdidos.
+Os ponteiros e gráficos usam os contadores locais da placa e do processador, incluindo outras aplicações. A interface pede uma leitura a cada 125 ms e o gráfico mostra as últimas 120 amostras. O Windows pode atualizar os contadores a outro ritmo. A tabela acompanha a altura da janela e agrupa repetições na coluna N. Usa **Ampliar tabela** para ocultar os medidores. A tabela usa os resultados da Ookla. CPU.csv inclui CPU total, pico por processador lógico, interrupções, DPC, OBS e tráfego por intervalo. DL/UL exigem mais de 50 Mbps e o dobro do sentido oposto. Campos vazios indicam falta de amostras. O CPU é medido em utilização percentual, não em watts. Para comparar OBS, repete com a mesma gravação local e verifica também os fotogramas perdidos.
 
-## Jogar e voltar aos downloads
+## Ajustes manuais
 
-Os perfis afetam todo o Windows. Jogo usa disabled e Downloads usa normal. Automático observa o nome do processo indicado, por exemplo cs2.exe, a cada dois segundos. Enquanto o jogo estiver aberto usa disabled. Ao sair volta a normal. Não muda a placa durante o jogo. O efeito de limitar a janela TCP pode reduzir a velocidade de transferências concorrentes e não garante melhorias no tráfego UDP do jogo.
+**Disabled** e **Normal** definem o Auto-Tuning TCP global. **Aplicar à placa** configura exclusivamente a moderação de interrupções e a respetiva taxa, se disponível. **Repor placa** restaura o estado guardado antes do primeiro ajuste manual da placa. As alterações manuais mantêm-se ao fechar a janela e pedem confirmação. A placa reinicia quando se alteram os parâmetros.
+
+A primeira ronda cruzada começa com a moderação desativada e o Auto-Tuning desativado. **Ativa - Desligado** significa que o interruptor está ligado e a taxa selecionada é Desligado. O efeito prático depende do controlador.
 
 **Parar e repor** ou fechar a janela solicita a reposição da configuração original. Aguarda a confirmação. Após falha ou corte de energia, abre novamente com a mesma placa e usa **Recuperar após interrupção**. Conserva Pendente.json até à reposição. Se a placa estiver inativa, volta a ativá-la no Windows primeiro.
 
 ## Privacidade e análise
 
-Resultados locais em `%LOCALAPPDATA%\CrowMakes\NetPilot`. Os testes comunicam com a Ookla e os servidores selecionados. JSON e alguns CSV podem conter IPs e links de resultados. Evita publicá-los. **Copiar + ChatGPT** coloca na área de transferência uma pergunta e apenas os campos de resumo, sem IPs, identificadores de servidor ou links individuais. Abre o ChatGPT para colares, reveres e enviares manualmente. Os resultados ficam disponíveis em Resumo.csv, Testes.csv e CPU.csv.
+Resultados locais em `%LOCALAPPDATA%\CrowMakes\NetPilot`. Os testes comunicam com a Ookla e os servidores selecionados. JSON e alguns CSV podem conter IPs e links de resultados. Evita publicá-los. **Copiar + ChatGPT** coloca na área de transferência uma pergunta e apenas os campos de resumo, com ID público e método de seleção do servidor, sem IPs ou links individuais. Abre o ChatGPT para colares, reveres e enviares manualmente. Os resultados ficam disponíveis em Resumo.csv, Testes.csv e CPU.csv.
 
 Estado de validação inicial: lógica testada com dados simulados e servidor TCP local. Arranque, desenho dos controlos e transferência verificados no Windows. Falta a validação no controlador físico e nos testes externos com o CLI.
 

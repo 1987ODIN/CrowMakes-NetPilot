@@ -1,4 +1,4 @@
-param([int]$expected=0,[string]$root,[string]$mode,[int]$index,[string]$exe,[string]$game='cs2',[int]$serverId=0)
+param([string]$driverOn='',[string]$driverRate='',[string]$cardGuid='',[int]$expected=0,[string]$root,[string]$mode,[int]$index,[string]$exe,[int]$serverId=0)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2
 $levels='disabled','highlyrestricted','restricted','normal','experimental'
@@ -83,7 +83,7 @@ function Median($v){
     $n=$sorted.Count
     return [math]::Round(($sorted[[math]::Floor(($n-1)/2)]+$sorted[[math]::Floor($n/2)])/2,3)
 }
-function Summary {
+function Summary([switch]$Preview) {
     $reference=[math]::Max(1.0, [double](($rows|ForEach-Object {[math]::Min([double]$_.Down,[double]$_.Up)}|Measure-Object -Maximum).Maximum)*0.85)
 
     $stats=foreach($g in ($rows | Group-Object Perfil)){
@@ -97,6 +97,7 @@ function Summary {
     }
     $rank=@($stats | Sort-Object @{Expression={$_.N -lt $rounds}},Perdas,SemDados,@{Expression='Pontos';Descending=$true})
     $rank | ConvertTo-Json -Depth 4 | Set-Content "$root/rank" -Encoding UTF8
+    if($Preview){return}
     $rank | Export-Csv "$dir\Resumo.csv" -NoTypeInformation -UseCulture -Encoding UTF8
     $rank | Format-Table Perfil,N,Down,Up,Extra,JitterMax,Perdas,Pontos -AutoSize | Out-Host
     $rank | Format-Table Perfil,CPUBase,CPUDL,CPUUL,OBSUL,DPCUL,IRQUL -AutoSize | Out-Host
@@ -185,7 +186,7 @@ function Measure-Run($k,$profile,$round){
     foreach($x in @($p.latency,$d.iqm,$u.iqm,$p.jitter,$d.jitter,$u.jitter,$v.download.bandwidth,$v.upload.bandwidth)){if($null -eq $x -or $x -lt 0){throw 'Medicao incompleta'}}
     $loss=$null
     if($v.PSObject.Properties['packetLoss']){$loss=$v.packetLoss}
-    [pscustomobject]@{Perfil=$profile;Ronda=$round;Hora=$v.timestamp;Down=[math]::Round($v.download.bandwidth*8/1e6,2);Up=[math]::Round($v.upload.bandwidth*8/1e6,2);Idle=$p.latency;PingDL=$d.iqm;PingUL=$u.iqm;JIdle=$p.jitter;JDL=$d.jitter;JUL=$u.jitter;PicoDL=$d.high;PicoUL=$u.high;Extra=[math]::Max(0.0,([math]::Max([double]$d.iqm,[double]$u.iqm)-$p.latency));JitterMax=($p.jitter,$d.jitter,$u.jitter|Measure-Object -Maximum).Maximum;Loss=$loss;URL=$v.result.url;CPUBase=Mean-Field $base CPU;CPUDL=Mean-Field $dl CPU;CPUUL=Mean-Field $ul CPU;NucleoPico=$peak;DPCUL=Mean-Field $ul DPC;IRQUL=Mean-Field $ul IRQ;OBSBase=Mean-Field $base OBS;OBSUL=Mean-Field $ul OBS;AmostrasUL=$ul.Count;AmostrasDL=$dl.Count}
+    [pscustomobject]@{ServidorID=$serverId;Perfil=$profile;Ronda=$round;Hora=$v.timestamp;Down=[math]::Round($v.download.bandwidth*8/1e6,2);Up=[math]::Round($v.upload.bandwidth*8/1e6,2);Idle=$p.latency;PingDL=$d.iqm;PingUL=$u.iqm;JIdle=$p.jitter;JDL=$d.jitter;JUL=$u.jitter;PicoDL=$d.high;PicoUL=$u.high;Extra=[math]::Max(0.0,([math]::Max([double]$d.iqm,[double]$u.iqm)-$p.latency));JitterMax=($p.jitter,$d.jitter,$u.jitter|Measure-Object -Maximum).Maximum;Loss=$loss;URL=$v.result.url;CPUBase=Mean-Field $base CPU;CPUDL=Mean-Field $dl CPU;CPUUL=Mean-Field $ul CPU;NucleoPico=$peak;DPCUL=Mean-Field $ul DPC;IRQUL=Mean-Field $ul IRQ;OBSBase=Mean-Field $base OBS;OBSUL=Mean-Field $ul OBS;AmostrasUL=$ul.Count;AmostrasDL=$dl.Count}
 }
 function Valid-Ookla([string]$path){
     return ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq 'dda7a5f1283b1cd535645412a1b2fe36abc7d95e6d671553e741dd370a06c939')
@@ -315,13 +316,14 @@ function Discover {
             [pscustomobject]@{Id=[int]$candidate.id;Nome=$display;Local='Sem sondagem';TCPms=$null;MAD=$null;Amostras=0;Custo=$null;Interface=$index;IPv4=$ip4}
         })
     }
-    $order|Export-Csv "$root/Servidores.csv" -NoTypeInformation -Encoding UTF8 -UseCulture
+    $order|Select-Object Id,Nome,Local,TCPms,MAD,Amostras,Custo|Export-Csv "$root/Servidores.csv" -NoTypeInformation -Encoding UTF8 -UseCulture
     $order | ConvertTo-Json | Set-Content "$root/servers" -Encoding UTF8
+    if($null -eq $order[0].TCPms){Status 'Sem sondagem. A apresentar a lista da Ookla.';return}
     Status "Escolhido $($order[0].Nome) #$($order[0].Id) | TCP $($order[0].TCPms) ms | MAD $($order[0].MAD) ms"
 }
 function Main {
     $nic=Get-NetAdapter -InterfaceIndex $index
-    if($mode -in 'auto','normal','disabled' -and (Test-Path $backup)){Status 'Recuperacao pendente'}
+    if($cardGuid -and ([guid]$cardGuid -ne [guid]$nic.InterfaceGuid)){throw 'A placa mudou. Abre o assistente novamente.'}
     if(Test-Path $backup){Restore-State;return}
     if($mode -eq 'restore'){return}
     if($mode -in 'setup','scan','manual'){
@@ -341,25 +343,30 @@ function Main {
         return
     }
     $initial=Read-Level
-    if($mode -in 'auto','normal','disabled'){
-        if($game -notmatch '^[a-zA-Z0-9._ -]{1,60}$'){throw 'Nome de processo invalido'}
-        @{Guid=[string]$nic.InterfaceGuid;Level=$initial;Change=$false} | ConvertTo-Json | Set-Content $backup -Encoding UTF8
+    if($mode -in 'driver','undo'){
+        $state=Read-Nic
+        $saved=Join-Path $root "Placa-$($nic.InterfaceGuid).json"
+        $before=@{Guid=[string]$nic.InterfaceGuid;Level=$initial;Change=$true;On=$state.On;Rate=$state.Rate}
+        if($mode -eq 'undo'){
+            $orig=Get-Content $saved -Raw|ConvertFrom-Json
+            if($orig.Guid -ne $before.Guid){throw 'A copia pertence a outra placa.'}
+            $driverOn=$orig.On
+            $driverRate=$orig.Rate
+        }elseif(!(Test-Path $saved)){
+            $before|ConvertTo-Json|Set-Content $saved -Encoding UTF8
+        }
+        $before|ConvertTo-Json|Set-Content $backup -Encoding UTF8
         try{
-            $last=''
-            while(!(Test-Path "$root/stop")){
-                $target=$mode
-                if($mode -eq 'auto'){
-                    $target='normal'
-                    if(Get-Process -Name $game -ErrorAction SilentlyContinue){$target='disabled'}
-                }
-                if($target -ne $last){
-                    Set-Level $target
-                    $last=$target
-                    Status "TCP global $target | Parar para repor $initial"
-                }
-                Start-Sleep 2
-            }
-        }finally{Restore-State}
+            Set-Nic $driverOn $driverRate
+        }catch{Restore-State;throw}
+        Remove-Item -LiteralPath $backup
+        if($mode -eq 'undo'){Remove-Item -LiteralPath $saved}
+        Status 'Moderacao confirmada no controlador.'
+        return
+    }
+    if($mode -in 'normal','disabled'){
+        try{Set-Level $mode}catch{Set-Level $initial;throw}
+        Status "TCP global confirmado: $mode"
         return
     }
     if($mode -notin '1','2','3','4' -or $serverId -lt 1){throw 'Seleciona um teste e um servidor.'}
@@ -381,14 +388,17 @@ Status "$total testes no servidor $serverId. Pausa de 30 s."
 $dir=Join-Path $root (Get-Date -Format 'yyyyMMdd-HHmmss')
 New-Item $dir -ItemType Directory | Out-Null
 $save=@{Guid=[string]$nic.InterfaceGuid;Level=$initial;Change=($mode -ne '1');On=$start.On;Rate=$start.Rate;Taxa=$start.Label}
-$save | ConvertTo-Json | Set-Content "$dir\Inicial.json" -Encoding UTF8
+$choice[0] | Select-Object Id,Nome,Local,TCPms | ConvertTo-Json | Set-Content "$dir\Servidor.json" -Encoding UTF8
+$save | ConvertTo-Json | Set-Content "$dir\Inicial.json"  -Encoding UTF8
 Copy-Item "$dir\Inicial.json" $backup
 $rows=@()
 $k=0
 try{
     :runs for($round=1;$round -le $rounds;$round++){
-        foreach($m in ($modes | Get-Random -Count $modes.Count)){
-            foreach($level in ($levels | Get-Random -Count $levels.Count)){
+        $ordered=if($round -eq 1){$modes}else{$modes|Get-Random -Count $modes.Count}
+        foreach($m in $ordered){
+            $sequence=if($k -eq 0){$levels}else{$levels|Get-Random -Count $levels.Count}
+            foreach($level in $sequence){
                 if($k -gt 0){
                     Write-Host 'Pausa 30 s. Prima S para terminar.'
                     for($t=0;$t -lt 30;$t++){
@@ -405,6 +415,7 @@ try{
                 $row=Measure-Run $k $profile $round
                 $rows+=$row
                 $row | Export-Csv "$dir\Testes.csv" -Append -UseCulture -NoTypeInformation -Encoding UTF8
+                Summary -Preview
                 Status "DL $($row.Down) Mbps | UL $($row.Up) Mbps | atraso adicional $($row.Extra) ms"
             }
         }
