@@ -1,0 +1,318 @@
+param([string]$root,[string]$mode,[int]$index,[string]$exe,[string]$game='cs2',[int]$serverId=0)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version 2
+$levels='disabled','highlyrestricted','restricted','normal','experimental'
+$backup=Join-Path $root 'Pendente.json'
+$net=Join-Path $env:SystemRoot 'System32\netsh.exe'
+function Status($msg){Add-Content "$root/status" $msg -Encoding UTF8}
+function Read-Level {
+    $out=& $net int tcp show global
+    if($LASTEXITCODE -ne 0){throw 'Falhou a leitura TCP'}
+    $line=@($out | Where-Object {$_ -match '(?i)auto.?tun|ajuste autom|auto.?ajust'})
+    if($line.Count -ne 1 -or $line[0] -notmatch ':\s*(disabled|highlyrestricted|restricted|normal|experimental)\s*$'){throw 'Nivel TCP desconhecido. Verifica netsh int tcp show global.'}
+    return $Matches[1].ToLowerInvariant()
+}
+function Set-Level($level){
+    if($level -notin $levels){throw 'Nivel invalido'}
+    if((Read-Level) -ne $level){
+        & $net int tcp set global "autotuninglevel=$level" | Out-Host
+        if($LASTEXITCODE -ne 0 -or (Read-Level) -ne $level){throw "Falha ao aplicar $level"}
+    }
+}
+function Read-Nic {
+    $all=@(Get-NetAdapterAdvancedProperty -Name ([WildcardPattern]::Escape($nic.Name)) -AllProperties)
+    $flag=@($all | Where-Object RegistryKeyword -eq '*InterruptModeration')
+    $rate=@($all | Where-Object { $_.RegistryKeyword -in 'ITR','InterruptModerationRate','*InterruptModerationRate' -or $_.DisplayName -match 'Interrupt Moderation Rate|Taxa de modera' })
+    if($flag.Count -ne 1 -or $rate.Count -ne 1){throw 'Controlador sem propriedades Intel reconhecidas. Nenhum valor sera adivinhado.'}
+    return [pscustomobject]@{On=[string]$flag[0].RegistryValue[0];Rate=[string]$rate[0].RegistryValue[0];Key=$rate[0].RegistryKeyword;Label=$rate[0].DisplayValue;Options=$rate[0].ValidDisplayValues;Values=$rate[0].ValidRegistryValues}
+}
+function Wait-Link {
+    for($i=0;$i -lt 30;$i++){
+        $a=Get-NetAdapter -InterfaceIndex $nic.ifIndex -ErrorAction SilentlyContinue
+        if($a -and $a.Status -eq 'Up' -and (Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'})){return}
+        Start-Sleep 2
+    }
+    throw 'Sem ligacao IPv4 apos 60 segundos.'
+}
+function Set-Nic($on,$rate){
+    $s=Read-Nic
+    if($s.On -eq $on -and $s.Rate -eq $rate){return}
+    if($on -notin '0','1' -or $rate -notmatch '^\d+$'){throw 'Valor de placa invalido'}
+    if($s.Rate -ne $rate){Set-NetAdapterAdvancedProperty -Name ([WildcardPattern]::Escape($nic.Name)) -RegistryKeyword $s.Key -RegistryValue $rate -NoRestart}
+    if($s.On -ne $on){Set-NetAdapterAdvancedProperty -Name ([WildcardPattern]::Escape($nic.Name)) -RegistryKeyword '*InterruptModeration' -RegistryValue $on -NoRestart}
+    Restart-NetAdapter -Name ([WildcardPattern]::Escape($nic.Name)) -Confirm:$false
+    Start-Sleep 4
+    Wait-Link
+    $s=Read-Nic
+    if($s.On -ne $on -or $s.Rate -ne $rate){throw 'O controlador nao confirmou os valores.'}
+}
+function Restore-State {
+    $old=Get-Content $backup -Raw | ConvertFrom-Json
+    if($old.Change -and $old.Guid -ne [string]$nic.InterfaceGuid){throw 'A placa nao corresponde a copia guardada.'}
+    try{Set-Level $old.Level}finally{if($old.Change){Set-Nic $old.On $old.Rate}}
+    Remove-Item -LiteralPath $backup
+    Status 'Configuracao inicial reposta e verificada.'
+}
+function Median($v){
+    $sorted=@($v | Sort-Object)
+    $n=$sorted.Count
+    return [math]::Round(($sorted[[math]::Floor(($n-1)/2)]+$sorted[[math]::Floor($n/2)])/2,3)
+}
+function Summary {
+    $reference=[math]::Max(1.0, [double](($rows|ForEach-Object {[math]::Min([double]$_.Down,[double]$_.Up)}|Measure-Object -Maximum).Maximum)*0.85)
+
+    $stats=foreach($g in ($rows | Group-Object Perfil)){
+        $r=$g.Group
+        $d=Median $r.Down
+        $u=Median $r.Up
+        $delay=Median $r.Extra
+        $j=Median $r.JitterMax
+        $score=[math]::Round(100*(0.30*[math]::Min(1.0,([math]::Min($d,$u)/$reference))+0.45/(1+$delay/3)+0.15/(1+$j/0.5)+0.10/(1+(Median $r.Idle)/2)),2)
+        [pscustomobject]@{Perfil=$g.Name;N=$r.Count;Down=$d;Up=$u;Idle=Median $r.Idle;PingDL=Median $r.PingDL;PingUL=Median $r.PingUL;Extra=$delay;JitterMax=$j;Perdas=@($r|Where-Object {$_.Loss -gt 0}).Count;SemDados=@($r|Where-Object {$null -eq $_.Loss}).Count;Pontos=$score;CPUBase=Mean-Field $r CPUBase;CPUDL=Mean-Field $r CPUDL;CPUUL=Mean-Field $r CPUUL;OBSUL=Mean-Field $r OBSUL;DPCUL=Mean-Field $r DPCUL;IRQUL=Mean-Field $r IRQUL}
+    }
+    $rank=@($stats | Sort-Object @{Expression={$_.N -lt $rounds}},Perdas,SemDados,@{Expression='Pontos';Descending=$true})
+    $rank | ConvertTo-Json -Depth 4 | Set-Content "$root/rank" -Encoding UTF8
+    $rank | Export-Csv "$dir\Resumo.csv" -NoTypeInformation -UseCulture -Encoding UTF8
+    $rank | Format-Table Perfil,N,Down,Up,Extra,JitterMax,Perdas,Pontos -AutoSize | Out-Host
+    $rank | Format-Table Perfil,CPUBase,CPUDL,CPUUL,OBSUL,DPCUL,IRQUL -AutoSize | Out-Host
+    if($rank[0].N -eq $rounds -and !$rank[0].Perdas){
+        Write-Host "Melhor pontuacao de rede, sem ponderar CPU: $($rank[0].Perfil) (nao aplicado)."
+        if($rank[0].SemDados){Write-Warning 'Faltam medicoes de perda de pacotes.'}
+    }else{Write-Warning 'Sem perfil completo livre de perdas observadas.'}
+}
+function Sample-Cpu($phase){
+    $stat=Get-NetAdapterStatistics -Name ([WildcardPattern]::Escape($nic.Name))
+    $time=[datetime]::UtcNow
+    $proc=@(Get-Process -Name obs64,obs32 -ErrorAction SilentlyContinue)
+    $obs=$null
+    if($proc.Count){$obs=($proc|Measure-Object -Property CPU -Sum).Sum}
+    $cpu=@(Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor)
+    $sum=$cpu|Where-Object Name -eq '_Total'
+    $cores=@($cpu|Where-Object Name -ne '_Total')
+    if(!$sum -or !$cores.Count){throw 'Contadores de CPU indisponiveis.'}
+    $prev=$tracker.Prev
+    $tracker.Prev=@{Time=$time;Tx=$stat.SentBytes;Rx=$stat.ReceivedBytes;Obs=$obs}
+    if(!$prev){return}
+    $sec=($time-$prev.Time).TotalSeconds
+    if($sec -lt 0.1){return}
+    $tx=[math]::Round(([double]$stat.SentBytes-$prev.Tx)*8/1e6/$sec,2)
+    $rx=[math]::Round(([double]$stat.ReceivedBytes-$prev.Rx)*8/1e6/$sec,2)
+    $obsPct=$null
+    if($null -ne $obs -and $null -ne $prev.Obs -and $obs -ge $prev.Obs){$obsPct=[math]::Round(($obs-$prev.Obs)*100/$sec/$cores.Count,2)}
+    if($phase -eq 'Teste'){
+        if($tx -gt 50 -and $tx -gt 2*$rx){$phase='UL'}
+        elseif($rx -gt 50 -and $rx -gt 2*$tx){$phase='DL'}
+        else{$phase='Mista'}
+    }
+    [pscustomobject]@{Teste=$k;Perfil=$profile;HoraUTC=$time.ToString('o');Fase=$phase;TxMbps=$tx;RxMbps=$rx;CPU=$sum.PercentProcessorTime;NucleoMax=($cores|Measure-Object PercentProcessorTime -Maximum).Maximum;DPC=$sum.PercentDPCTime;IRQ=$sum.PercentInterruptTime;InterrupcoesSeg=$sum.InterruptsPersec;OBS=$obsPct}
+}
+function Mean-Field($list,$field){
+    if(!$list){return}
+    $vals=@($list|Where-Object {$null -ne $_.$field})
+    if($vals.Count){return [math]::Round(($vals|Measure-Object -Property $field -Average).Average,2)}
+}
+function Collect-Run {
+    $tracker=@{Prev=$null}
+    $samples=@()
+    Sample-Cpu 'Base'
+    for($i=0;$i -lt 4;$i++){Start-Sleep -Milliseconds 1000;$samples+=@(Sample-Cpu 'Base')}
+    $path="$dir\$k.json"
+    $job=Start-Process -FilePath $exe -ArgumentList @('-s',$serverId,'-i',$ip[0].IPAddress,'-f','json','--progress=no') -RedirectStandardOutput $path -RedirectStandardError "$dir\$k-erro.txt" -NoNewWindow -PassThru
+    try{
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        while(!$job.WaitForExit(1000)){
+            if($timer.Elapsed.TotalSeconds -gt 180){throw 'Ookla excedeu 180 segundos.'}
+            if(Test-Path "$root/stop"){throw 'Teste interrompido pelo utilizador.'}
+            $point=Sample-Cpu 'Teste'
+            if($point){
+                $samples+=@($point)
+                "$($point.RxMbps)|$($point.TxMbps)|$($point.CPU)|$($point.OBS)" | Set-Content "$root/live" -Encoding ASCII -ErrorAction SilentlyContinue
+            }
+        }
+        $job.WaitForExit()
+    }finally{
+        if(!$job.HasExited){$job.Kill()}
+        $samples | Export-Csv "$dir\CPU.csv" -Append -UseCulture -NoTypeInformation -Encoding UTF8
+    }
+    $json=Get-Content $path -Raw | ConvertFrom-Json
+    if(!$json -or $json.type -ne 'result'){throw "Falha Ookla, consulta $k-erro.txt"}
+    return @{Data=$json;Samples=$samples}
+}
+function Measure-Run($k,$profile,$round){
+    Wait-Link
+    $ip=@(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'})
+    if($ip.Count -ne 1){throw 'Esperava um unico IPv4 ativo na placa.'}
+    $run=Collect-Run
+    $v=$run.Data
+    $base=@($run.Samples|Where-Object Fase -eq 'Base')
+    $dl=@($run.Samples|Where-Object Fase -eq 'DL')
+    $ul=@($run.Samples|Where-Object Fase -eq 'UL')
+    $active=@($dl)+@($ul)
+    if(!$ul.Count -or !$dl.Count){Write-Warning 'Fase sem amostras de CPU. Consulta CPU.csv.'}
+    $peak=$null
+    if($active.Count){$peak=($active|Measure-Object NucleoMax -Maximum).Maximum}
+    if($v.server.id -ne $serverId -or $v.interface.internalIp -ne $ip[0].IPAddress){throw 'Servidor ou interface inesperados.'}
+    $d=$v.download.latency
+    $u=$v.upload.latency
+    $p=$v.ping
+    "$($p.latency)|$($p.jitter)|$($d.jitter)|$($u.jitter)" | Set-Content "$root/ping" -Encoding ASCII
+    foreach($x in @($p.latency,$d.iqm,$u.iqm,$p.jitter,$d.jitter,$u.jitter,$v.download.bandwidth,$v.upload.bandwidth)){if($null -eq $x -or $x -lt 0){throw 'Medicao incompleta'}}
+    $loss=$null
+    if($v.PSObject.Properties['packetLoss']){$loss=$v.packetLoss}
+    [pscustomobject]@{Perfil=$profile;Ronda=$round;Hora=$v.timestamp;Down=[math]::Round($v.download.bandwidth*8/1e6,2);Up=[math]::Round($v.upload.bandwidth*8/1e6,2);Idle=$p.latency;PingDL=$d.iqm;PingUL=$u.iqm;JIdle=$p.jitter;JDL=$d.jitter;JUL=$u.jitter;PicoDL=$d.high;PicoUL=$u.high;Extra=[math]::Max(0.0,([math]::Max([double]$d.iqm,[double]$u.iqm)-$p.latency));JitterMax=($p.jitter,$d.jitter,$u.jitter|Measure-Object -Maximum).Maximum;Loss=$loss;URL=$v.result.url;CPUBase=Mean-Field $base CPU;CPUDL=Mean-Field $dl CPU;CPUUL=Mean-Field $ul CPU;NucleoPico=$peak;DPCUL=Mean-Field $ul DPC;IRQUL=Mean-Field $ul IRQ;OBSBase=Mean-Field $base OBS;OBSUL=Mean-Field $ul OBS;AmostrasUL=$ul.Count;AmostrasDL=$dl.Count}
+}
+function Discover {
+    Wait-Link
+    $address=@(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'})
+    if($address.Count -ne 1){throw 'Seleciona uma interface com um unico IPv4 ativo.'}
+    $ip4=$address[0].IPAddress
+    Status 'A procurar servidores proximos da tua ligacao...'
+    $list=Start-Process -FilePath $exe -ArgumentList @('-L','-i',$ip4,'-f','json') -RedirectStandardOutput "$root/list.json" -RedirectStandardError "$root/list.err" -NoNewWindow -PassThru
+    if(!$list.WaitForExit(30000)){$list.Kill();throw 'A lista demorou demasiado. Executa o CLI da Ookla manualmente para verificar a licenca.'}
+    $list.WaitForExit()
+    $res=Get-Content "$root/list.json" -Raw -Encoding UTF8|ConvertFrom-Json
+    if(!$res -or !$res.PSObject.Properties['servers']){throw 'Sem lista JSON. Verifica a licenca da Ookla e list.err.'}
+    $pool=@()
+    foreach($sv in ($res.servers | Select-Object -First 6)){
+        try{
+            $addr=[Net.Dns]::GetHostAddresses($sv.host) | Where-Object AddressFamily -eq 'InterNetwork'|Select-Object -First 1
+            if(!$addr){continue}
+            $port=8080
+            if($sv.PSObject.Properties['port'] -and $sv.port){$port=[int]$sv.port}
+            $pool+=@{Server=$sv;IP=$addr;Port=$port;Times=@()}
+        }catch{continue}
+    }
+    if(!$pool.Count){throw 'Nao foi possivel resolver os servidores IPv4 da Ookla.'}
+    for($i=0;$i -lt 9;$i++){
+        Status "Sondagem TCP $($i+1)/9 em $($pool.Count) destinos"
+        foreach($c in $pool){
+            if(Test-Path "$root/stop"){throw 'Pesquisa cancelada.'}
+            $client=[Net.Sockets.TcpClient]::new([Net.IPEndPoint]::new([ipaddress]$ip4,0))
+            try{
+                $watch=[Diagnostics.Stopwatch]::StartNew()
+                $op=$client.BeginConnect($c.IP,$c.Port,$null,$null)
+                if($op.AsyncWaitHandle.WaitOne(900)){
+                    $client.EndConnect($op)
+                    if($i){$c.Times+=@($watch.Elapsed.TotalMilliseconds)}
+                }
+            }catch{}finally{$client.Dispose()}
+            Start-Sleep -Milliseconds 90
+        }
+    }
+    $result=foreach($c in $pool){
+        $times=@($c.Times|Sort-Object)
+        $n=$times.Count
+        if($n -lt 6){continue}
+        $med=Median $times
+        $mad=Median @($times|ForEach-Object {[math]::Abs($_-$med)})
+        $cost=$med+4*$mad+($times[-1]-$med)*0.4+($times.Count-8)*(-100)
+        [pscustomobject]@{Id=[int]$c.Server.id;Nome=$c.Server.name;Local=$c.Server.location;TCPms=$med;MAD=$mad;Amostras=$n;Custo=[math]::Round($cost,3);Interface=$index;IPv4=$ip4}
+    }
+    $order=@($result | Sort-Object Custo)
+    if(!$order.Count){throw 'Nenhum destino com 6 de 8 respostas. Confirma a ligacao.'}
+    $order|Export-Csv "$root/Servidores.csv" -NoTypeInformation -Encoding UTF8 -UseCulture
+    $order | ConvertTo-Json | Set-Content "$root/servers" -Encoding UTF8
+    Status "Escolhido $($order[0].Nome) #$($order[0].Id) | TCP $($order[0].TCPms) ms | MAD $($order[0].MAD) ms"
+}
+function Main {
+    $nic=Get-NetAdapter -InterfaceIndex $index
+    if($mode -in 'auto','normal','disabled' -and (Test-Path $backup)){Status 'Recuperacao pendente'}
+    if(Test-Path $backup){Restore-State;return}
+    if($mode -eq 'restore'){return}
+    if($mode -eq 'scan'){Discover;return}
+    $initial=Read-Level
+    if($mode -in 'auto','normal','disabled'){
+        if($game -notmatch '^[a-zA-Z0-9._ -]{1,60}$'){throw 'Nome de processo invalido'}
+        @{Guid=[string]$nic.InterfaceGuid;Level=$initial;Change=$false} | ConvertTo-Json | Set-Content $backup -Encoding UTF8
+        try{
+            $last=''
+            while(!(Test-Path "$root/stop")){
+                $target=$mode
+                if($mode -eq 'auto'){
+                    $target='normal'
+                    if(Get-Process -Name $game -ErrorAction SilentlyContinue){$target='disabled'}
+                }
+                if($target -ne $last){
+                    Set-Level $target
+                    $last=$target
+                    Status "TCP global $target | Parar para repor $initial"
+                }
+                Start-Sleep 2
+            }
+        }finally{Restore-State}
+        return
+    }
+    if($mode -notin '1','2','3','4' -or $serverId -lt 1){throw 'Seleciona um teste e um servidor.'}
+    $choice=@(Get-Content "$root/servers" -Raw|ConvertFrom-Json|ForEach-Object {$_}|Where-Object {$_.Id -eq $serverId -and $_.Interface -eq $index})
+    if(!$choice.Count -or $choice[0].IPv4 -notin @(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4).IPAddress){throw 'A rede mudou. Repete a pesquisa.'}
+    $start=@{On='';Rate='';Label='Original'}
+    if($mode -ne '1'){
+        if($nic.InterfaceDescription -notlike '*I225-V*'){throw 'Este modo foi preparado para Intel I225-V. Usa o teste TCP.'}
+        $start=Read-Nic
+    }
+$rounds=3
+$modes=@()
+if($mode -eq '1'){
+    $rounds=1
+    $modes+=@{Name='Atual';On='';Rate=''}
+}else{
+    if($mode -in '3','4'){$levels=@($initial)}
+    $names=@($start.Options)
+    $codes=@($start.Values)
+    if(!$names.Count -or $names.Count -ne $codes.Count){throw 'Lista de taxas Intel incompleta.'}
+    for($i=0;$i -lt $names.Count;$i++){
+        $label=[string]$names[$i]
+        $value=[string]$codes[$i]
+        if($label -match '^(Off|Disabled|Desligad[oa]|Desativad[oa])$'){
+            if($mode -ne '4'){continue}
+            $label='Taxa Off (moderacao ativa)'
+        }elseif($mode -ne '4' -and $label -notmatch '^(Low|Baix[oa]|Minimum|Minimal|Lowest|M.nim[oa])$'){continue}
+        if($value -notmatch '^\d+$'){throw "Valor Intel desconhecido para $label"}
+        $modes+=@{Name=$label;On='1';Rate=$value}
+    }
+    if(!$modes.Count){throw "Sem taxas compativeis: $($names -join ', ')"}
+    $modes+=@{Name='Moderacao desativada';On='0';Rate=$start.Rate}
+    foreach($m in $modes){Write-Host "$($m.Name) | Moderacao $($m.On) | Taxa $($m.Rate)"}
+
+}
+$total=$levels.Count*$modes.Count*$rounds
+Status "$total testes no servidor $serverId. Pausa de 30 s."
+$dir=Join-Path $root (Get-Date -Format 'yyyyMMdd-HHmmss')
+New-Item $dir -ItemType Directory | Out-Null
+$save=@{Guid=[string]$nic.InterfaceGuid;Level=$initial;Change=($mode -ne '1');On=$start.On;Rate=$start.Rate;Taxa=$start.Label}
+$save | ConvertTo-Json | Set-Content "$dir\Inicial.json" -Encoding UTF8
+Copy-Item "$dir\Inicial.json" $backup
+$rows=@()
+$k=0
+try{
+    :runs for($round=1;$round -le $rounds;$round++){
+        foreach($m in ($modes | Get-Random -Count $modes.Count)){
+            foreach($level in ($levels | Get-Random -Count $levels.Count)){
+                if($k -gt 0){
+                    Write-Host 'Pausa 30 s. Prima S para terminar.'
+                    for($t=0;$t -lt 30;$t++){
+                        if(Test-Path "$root/stop"){break runs}
+                        Start-Sleep 1
+                    }
+                }
+                $k++
+                $profile="$level / $($m.Name)"
+                Status "[$k/$total] $profile"
+                if($mode -ne '1'){Set-Nic $m.On $m.Rate}
+                Set-Level $level
+                Start-Sleep 3
+                $row=Measure-Run $k $profile $round
+                $rows+=$row
+                $row | Export-Csv "$dir\Testes.csv" -Append -UseCulture -NoTypeInformation -Encoding UTF8
+                Status "DL $($row.Down) Mbps | UL $($row.Up) Mbps | atraso adicional $($row.Extra) ms"
+            }
+        }
+    }
+}finally{
+    try{Restore-State}finally{
+        Status "Resultados em $dir"
+        if($rows.Count){Summary}
+    }
+}
+}
+try{Main}catch{Status "ERRO $($_.InvocationInfo.ScriptLineNumber) - $($_.Exception.Message)";exit 1}
