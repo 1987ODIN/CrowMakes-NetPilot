@@ -10,6 +10,7 @@ trap {
 }
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
+if($SmokeTest){[Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.Forms.UnhandledExceptionMode]::ThrowException)}
 $psbin="$PSHOME\powershell.exe"
 $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if(!$admin -and !$SmokeTest){
@@ -31,7 +32,7 @@ $script:values=@(0,0,0)
 $script:last=''
 $script:task=''
 $form=[Windows.Forms.Form]::new()
-$form.Text='CrowMakes NetPilot   /   0.1.2 beta'
+$form.Text='CrowMakes NetPilot   /   0.2.0 beta'
 $form.ClientSize=[Drawing.Size]::new(1000,744)
 $form.AutoScroll=$true
 $form.AutoScaleMode='None'
@@ -54,9 +55,11 @@ function UI($type,$x,$y,$w,$h,$txt=''){
 }
 function Note($msg){[Windows.Forms.MessageBox]::Show($form,$msg,'NetPilot')|Out-Null}
 function Ask($msg){return ([Windows.Forms.MessageBox]::Show($form,$msg,'NetPilot','YesNo','Question') -eq 'Yes')}
-$title=UI Label 24 12 490 40 'CrowMakes   /   NetPilot'
+$title=UI Label 24 12 460 40 'CrowMakes   /   NetPilot'
 $title.Font=[Drawing.Font]::new('Segoe UI',19,[Drawing.FontStyle]::Bold)
 $title.ForeColor='#58E4C0'
+$setupBtn=UI Button 490 15 165 32 'Configurar ligação'
+$setupBtn.add_Click({Wizard})
 $folder=UI Button 663 15 145 32 'Resultados locais'
 $chat=UI Button 816 15 160 32 'Copiar + ChatGPT'
 $chat.Enabled=$false
@@ -67,10 +70,11 @@ $find.BackColor='#116760'
 $dest=UI ComboBox 558 87 310 32
 $manual=UI Button 874 84 102 32 'Usar ID'
 $cards=@(Get-NetAdapter -Physical|Where-Object Status -eq 'Up'|Sort-Object LinkSpeed -Descending)
+if($SmokeTest -and !$cards.Count){$cards=@([pscustomobject]@{Name='Test';LinkSpeed='1 Gbps';InterfaceDescription='Simulation';ifIndex=999999;ReceiveLinkSpeed=1e9})}
 foreach($a in $cards){[void]$ad.Items.Add("$($a.Name)  ·  $($a.LinkSpeed)  ·  $($a.InterfaceDescription)")}
 if($cards.Count){$ad.SelectedIndex=0}
 $ad.DropDownWidth=550
-$ad.add_SelectedIndexChanged({$dest.Items.Clear()})
+
 $names='DOWNLOAD   ·   Mbps','UPLOAD   ·   Mbps','CPU   ·   %'
 $colors='#58E4C0','#67B5FF','#F9BC74'
 $gauges=@()
@@ -107,7 +111,8 @@ $line.ForeColor='#58E4C0'
 $hint=UI Label 26 321 950 26 'Jitter é a variação do atraso entre medições. Quanto menor, mais regular é a resposta. Os ponteiros mostram amostras locais.'
 $hint.ForeColor='#ADC3DD'
 $sel=UI ComboBox 26 357 345 34
-$sel.Items.AddRange([object[]]@('1   TCP rápido   ·   5 testes','2   TCP + Intel   ·   45 testes','3   Intel   ·   9 testes','4   Todas as taxas Intel   ·   até 21 testes'))
+$script:counts=@(5)
+[void]$sel.Items.Add('Apenas TCP   ·   5 testes')
 $sel.SelectedIndex=0
 $go=UI Button 381 354 160 32 'Iniciar testes'
 $go.BackColor='#116760'
@@ -137,6 +142,106 @@ $foot.ForeColor='#ADC3DD'
 $folder.add_Click({Start-Process explorer.exe -ArgumentList "`"$root`""})
 $ookla.add_Click({Launch 'setup'})
 $chat.add_Click({try{[Windows.Forms.Clipboard]::SetText($script:report);Start-Process 'https://chatgpt.com/';$state.Text='Relatório copiado. Cola com Ctrl+V, revê e envia se quiseres.'}catch{Note $_.Exception.Message}})
+function Inspect-Card($card){
+    $basePath=$root
+    . $engine -mode library -root $basePath
+    $nic=$card
+    $ipv4=@(Get-NetIPAddress -InterfaceIndex $card.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue|Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'})
+    $tcp=try{Read-Level}catch{''}
+    $cfg=try{Read-Nic}catch{$null}
+    $sets=@(Get-Plan $cfg)
+    $infoTxt=if(!$sets.Count){'Sem moderação compatível. Apenas os cinco níveis TCP do Windows.'}elseif(!$cfg.Options.Count){'Moderação ligada e desligada. Sem taxas individuais disponíveis.'}else{"Moderação desligada e ligada com $($cfg.Options.Count) taxas: $($cfg.Options -join ', ')."}
+    return @{Count=$sets.Count;Details=$infoTxt;TCP=$tcp;IP=($ipv4.Count -eq 1)}
+}
+function Plan-Menu($menu,$count){
+    $menu.Items.Clear()
+    [void]$menu.Items.Add('Apenas TCP   ·   5 testes')
+    if($count -gt 0){
+        [void]$menu.Items.Add("TCP × placa   ·   $(5*$count) testes")
+        [void]$menu.Items.Add("TCP × placa   ·   3 rondas   ·   $(15*$count) testes")
+        [void]$menu.Items.Add("Só placa   ·   3 rondas   ·   $(3*$count) testes")
+        $menu.SelectedIndex=1
+    }else{$menu.SelectedIndex=0}
+}
+function Refresh-Plans {
+    $dest.Items.Clear()
+    if($ad.SelectedIndex -lt 0){return}
+    $script:cap=Inspect-Card $cards[$ad.SelectedIndex]
+    $n=$script:cap.Count
+    $script:counts=@(5,(5*$n),(15*$n),(3*$n))
+    Plan-Menu $sel $n
+    $state.Text=$script:cap.Details
+}
+function Wizard {
+    $panel=[Windows.Forms.Form]::new()
+    $panel.Text='NetPilot   /   Configuração inicial'
+    $panel.StartPosition='CenterParent'
+    $panel.ClientSize=[Drawing.Size]::new(700,510)
+    $panel.FormBorderStyle='FixedDialog'
+    $panel.MaximizeBox=$false
+    $panel.ForeColor=$form.ForeColor
+    $panel.BackColor=$form.BackColor
+    $panel.Font=$form.Font
+    function Part($kind,$x,$y,$w,$h,$caption){
+        $q=New-Object "System.Windows.Forms.$kind"
+        $q.SetBounds($x,$y,$w,$h)
+        $q.ForeColor=$panel.ForeColor
+        if($kind -ne 'Label'){$q.BackColor='#192D44';$q.FlatStyle='Flat'}
+        if($kind -eq 'ComboBox'){$q.DropDownStyle='DropDownList'}
+        $q.Text=$caption
+        $panel.Controls.Add($q)
+        return $q
+    }
+    $h1=Part Label 26 20 640 42 '1   Escolhe a tua placa de rede'
+    $h1.Font=$title.Font
+    $h1.ForeColor='#58E4C0'
+    $choose=Part ComboBox 28 72 644 32 ''
+    foreach($item in $ad.Items){[void]$choose.Items.Add($item)}
+    $diag=Part Label 28 115 640 92 'Sem placa física ativa. Liga a rede e volta a abrir o NetPilot.'
+    $h2=Part Label 28 212 640 28 '2   Escolhe o que comparar'
+    $h2.ForeColor='#58E4C0'
+    $plan=Part ComboBox 28 244 644 32 ''
+    $amount=Part Label 28 284 644 52 ''
+    $h3=Part Label 28 340 644 26 '3   Preparação automática'
+    $h3.ForeColor='#58E4C0'
+    $desc=Part Label 28 368 644 70 'O NetPilot prepara o CLI oficial da Ookla e procura um servidor. Lê os termos se aparecerem. Antes dos testes vais ver o servidor, o tráfego estimado e um pedido de confirmação. Evita transmissões e sessões remotas.'
+    $later=Part Button 28 453 195 36 'Abrir só o painel'
+    $startBtn=Part Button 235 453 437 36 'Continuar e procurar servidor'
+    $startBtn.BackColor='#116760'
+    $startBtn.Enabled=$false
+    $later.DialogResult='Cancel'
+    $startBtn.DialogResult='OK'
+    $panel.CancelButton=$later
+    $plan.add_SelectedIndexChanged({
+        if($plan.SelectedIndex -ge 0){
+            $num=$script:counts[$plan.SelectedIndex]
+            $amount.Text="Cerca de $([math]::Round($num*2.2,1)) GB para $num testes. O volume real varia. As definições iniciais são repostas no fim."
+        }
+    })
+    $choose.add_SelectedIndexChanged({
+        if($choose.SelectedIndex -lt 0){return}
+        if($ad.SelectedIndex -ne $choose.SelectedIndex){$ad.SelectedIndex=$choose.SelectedIndex}else{Refresh-Plans}
+        Plan-Menu $plan $script:cap.Count
+        $ipText=if($script:cap.IP){'IPv4 pronto'}else{'É necessário um único IPv4 ativo'}
+        $tcpText=if($script:cap.TCP){"TCP atual  ·  $($script:cap.TCP)"}else{'Não foi possível ler o TCP do Windows'}
+        $diag.Text="$ipText    /    $tcpText`r`n$($script:cap.Details)"
+        $startBtn.Enabled=$script:cap.IP -and !!$script:cap.TCP
+    })
+    if($ad.SelectedIndex -ge 0){$choose.SelectedIndex=$ad.SelectedIndex}
+    if($SmokeTest){
+        $panel.Show()
+        [Windows.Forms.Application]::DoEvents()
+        if($choose.Items.Count -and !$plan.Items.Count){throw 'Empty plan menu'}
+        $panel.Close()
+        return
+    }
+    $answer=$panel.ShowDialog($form)
+    if($plan.SelectedIndex -ge 0){$sel.SelectedIndex=$plan.SelectedIndex}
+    $panel.Dispose()
+    if($answer -eq 'OK'){Launch ([string]($sel.SelectedIndex+1))}
+}
+
+$ad.add_SelectedIndexChanged({Refresh-Plans})
 function Busy($busy){
     foreach($b in $ad,$find,$dest,$sel,$go,$restore,$auto,$gaming,$normal,$game,$ookla,$manual){$b.Enabled=!$busy}
     $stop.Enabled=$busy
@@ -160,6 +265,7 @@ function Show-Servers {
     $dest.DropDownWidth=600
     $dest.SelectedIndex=0
     $state.Text="Servidor selecionado · $($dest.Text)"
+    if($null -eq $items[0].TCPms){$state.Text+="  |  Estabilidade não medida."}
 }
 function Launch($m){
     try{
@@ -168,6 +274,7 @@ function Launch($m){
         $card=$cards[$ad.SelectedIndex]
         $idx=$card.ifIndex
         $sid=0
+        $expected=0
         $proc=$game.Text.Trim() -replace '\.exe$',''
         $requested=$m
         $m=Next-Step $requested (Test-Path "$root/Pendente.json") ($dest.SelectedIndex -ge 0)
@@ -191,8 +298,10 @@ function Launch($m){
             if($m -in 'scan','manual'){$dest.Items.Clear();Remove-Item "$root/servers" -ErrorAction SilentlyContinue}
         }elseif($m -in '1','2','3','4'){
             $sid=$script:servers[$dest.SelectedIndex].Id
-            $gb=@(11,99,20,46)[$sel.SelectedIndex]
-            if(!(Ask "Servidor $sid. Estimativa de $gb GB, variável com a ligação. Os testes saturam a rede e geram resultados na Ookla. Os modos Intel interrompem a ligação. Não uses durante uma transmissão ou sessão remota.`n`nIniciar e repor as definições no fim?")){return}
+            $expected=$script:counts[$sel.SelectedIndex]
+            $gb=[math]::Round(2.2*$expected,1)
+            $quality=if($null -eq $script:servers[$dest.SelectedIndex].TCPms){'Sem medição de estabilidade. Podes cancelar e escolher outro ID.'}else{'Selecionado por sondagem TCP.'}
+            if(!(Ask "Servidor $sid. $quality`n$expected testes. Estimativa de $gb GB, variável com a ligação. Os testes saturam a rede e geram resultados na Ookla. Os testes da placa interrompem a ligação. Não uses durante uma transmissão ou sessão remota.`n`nIniciar e repor as definições no fim?")){return}
             $grid.Rows.Clear();$chat.Enabled=$false
         }elseif($m -ne 'restore'){
             if(!(Ask 'Aplicar o perfil temporário ao TCP global? Pode alterar a velocidade de todas as aplicações.')){return}
@@ -204,7 +313,7 @@ function Launch($m){
         $script:last=''
         $script:values=@(0,0,0)
         $state.Text='A iniciar...'
-        $arguments="-NoProfile -ExecutionPolicy Bypass -File `"$engine`" -root `"$root`" -mode $m -index $idx -exe `"$script:exe`" -game `"$proc`" -serverId $sid"
+        $arguments="-NoProfile -ExecutionPolicy Bypass -File `"$engine`" -root `"$root`" -mode $m -index $idx -exe `"$script:exe`" -game `"$proc`" -serverId $sid -expected $expected"
         $script:worker=Start-Process $psbin -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError "$root/engine.err"
         Busy $true
     }catch{Note $_.Exception.Message}
@@ -251,7 +360,8 @@ function Finish {
         foreach($r in $rank){
             [void]$grid.Rows.Add([object[]]@($r.Perfil,$r.N,$r.Down,$r.Up,$r.Extra,$r.JitterMax,$r.CPUDL,$r.CPUUL,$r.Perdas,$r.Pontos))
         }
-        $need=if($script:task -eq '1'){5}else{3}
+        $need=$script:counts[$sel.SelectedIndex]
+        if($script:task -in '3','4'){$need=$need/3}
         $ok=$code -eq 0 -and !(Test-Path "$root/stop") -and $rank.Count -ge $need -and !$rank[0].Perdas -and !$rank[0].SemDados
         if($ok){
             $state.Text="Melhor pontuação de rede nesta série: $($rank[0].Perfil)  ·  $($rank[0].Pontos)/100. Compara também o CPU. Perfil original reposto."
@@ -260,6 +370,7 @@ function Finish {
         $chat.Enabled=$true
     }
     if($script:closeAfter){$form.Close()}
+    elseif($script:task -eq 'restore' -and !$code){Wizard}
 }
 $timer=[Windows.Forms.Timer]::new()
 $timer.Interval=500
@@ -290,6 +401,14 @@ if($SmokeTest){
     $script:values=@(100,300,50)
     $img=[Drawing.Bitmap]::new($form.Width,$form.Height)
     $form.DrawToBitmap($img,$form.ClientRectangle)
+    Wizard
+    Plan-Menu $sel 0
+    if($sel.Items.Count -ne 1){throw 'TCP fallback'}
+    Plan-Menu $sel 2
+    if($sel.Items.Count -ne 4 -or $sel.Items[1] -notlike '*10 testes'){throw 'On off plan'}
+    Plan-Menu $sel 7
+    if($sel.Items[1] -notlike '*35 testes' -or $sel.Items[2] -notlike '*105 testes'){throw 'Full matrix'}
+    Write-Host 'Wizard, TCP fallback and 10/35/105 plans OK'
     if($gauges.Count -ne 3 -or $grid.Columns.Count -ne 10 -or $sel.Items.Count -ne 4){throw 'Incomplete form'}
     if((Next-Step '1' $true $false) -ne 'restore' -or (Next-Step '1' $false $false) -ne 'scan' -or (Next-Step '1' $false $true) -ne '1'){throw 'Invalid order'}
     $root=Join-Path $env:TEMP ([guid]::NewGuid().ToString())
@@ -315,6 +434,6 @@ if(Test-Path "$root/Pendente.json"){
         $state.Text='A sessão anterior ficou interrompida. Recupera as definições antes de continuar.'
         if(Ask 'Foi detetada uma sessão interrompida. Repor as definições anteriores agora?'){Launch 'restore'}
     })
-}
+ }else{$form.add_Shown({Wizard})}
 $timer.Start()
 try{[void]$form.ShowDialog()}finally{$timer.Stop();$guard.ReleaseMutex();$guard.Dispose()}

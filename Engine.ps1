@@ -1,4 +1,4 @@
-param([string]$root,[string]$mode,[int]$index,[string]$exe,[string]$game='cs2',[int]$serverId=0)
+param([int]$expected=0,[string]$root,[string]$mode,[int]$index,[string]$exe,[string]$game='cs2',[int]$serverId=0)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2
 $levels='disabled','highlyrestricted','restricted','normal','experimental'
@@ -23,8 +23,33 @@ function Read-Nic {
     $all=@(Get-NetAdapterAdvancedProperty -Name ([WildcardPattern]::Escape($nic.Name)) -AllProperties)
     $flag=@($all | Where-Object RegistryKeyword -eq '*InterruptModeration')
     $rate=@($all | Where-Object { $_.RegistryKeyword -in 'ITR','InterruptModerationRate','*InterruptModerationRate' -or $_.DisplayName -match 'Interrupt Moderation Rate|Taxa de modera' })
-    if($flag.Count -ne 1 -or $rate.Count -ne 1){throw 'Controlador sem propriedades Intel reconhecidas. Nenhum valor sera adivinhado.'}
-    return [pscustomobject]@{On=[string]$flag[0].RegistryValue[0];Rate=[string]$rate[0].RegistryValue[0];Key=$rate[0].RegistryKeyword;Label=$rate[0].DisplayValue;Options=$rate[0].ValidDisplayValues;Values=$rate[0].ValidRegistryValues}
+    if($flag.Count -ne 1 -or [string]$flag[0].RegistryValue[0] -notin '0','1'){throw 'Sem interruptor de moderacao reconhecido.'}
+    $cfg=[pscustomobject]@{On=[string]$flag[0].RegistryValue[0];Rate='';Key='';Label='Original';Options=@();Values=@()}
+    if($rate.Count -eq 1){
+        $r=$rate[0]
+        $names=@($r.ValidDisplayValues)
+        $codes=@($r.ValidRegistryValues)
+        $current=[string]$r.RegistryValue[0]
+        if($names.Count -and $names.Count -eq $codes.Count -and $current -in $codes -and !@($codes|Where-Object {$_ -notmatch '^[0-9]+$'}).Count){
+            $cfg.Rate=$current
+            $cfg.Key=$r.RegistryKeyword
+            $cfg.Label=$r.DisplayValue
+            $cfg.Options=$names
+            $cfg.Values=$codes
+        }
+    }
+    return $cfg
+}
+function Get-Plan($cfg){
+    $variants=@()
+    if($null -ne $cfg){
+        $variants+=@{Name='Moderacao desativada';On='0';Rate=$cfg.Rate}
+        if(!$cfg.Options.Count){$variants+=@{Name='Moderacao ativa';On='1';Rate=''}}
+        for($i=0;$i -lt $cfg.Options.Count;$i++){
+            $variants+=@{Name="Ativa - $($cfg.Options[$i])";On='1';Rate=[string]$cfg.Values[$i]}
+        }
+    }
+    return $variants
 }
 function Wait-Link {
     for($i=0;$i -lt 30;$i++){
@@ -37,7 +62,7 @@ function Wait-Link {
 function Set-Nic($on,$rate){
     $s=Read-Nic
     if($s.On -eq $on -and $s.Rate -eq $rate){return}
-    if($on -notin '0','1' -or $rate -notmatch '^\d+$'){throw 'Valor de placa invalido'}
+    if($on -notin '0','1' -or ($rate -ne '' -and $rate -notin $s.Values) -or ($rate -eq '' -and $s.Rate -ne '')){throw 'Valor de placa invalido'}
     if($s.Rate -ne $rate){Set-NetAdapterAdvancedProperty -Name ([WildcardPattern]::Escape($nic.Name)) -RegistryKeyword $s.Key -RegistryValue $rate -NoRestart}
     if($s.On -ne $on){Set-NetAdapterAdvancedProperty -Name ([WildcardPattern]::Escape($nic.Name)) -RegistryKeyword '*InterruptModeration' -RegistryValue $on -NoRestart}
     Restart-NetAdapter -Name ([WildcardPattern]::Escape($nic.Name)) -Confirm:$false
@@ -211,19 +236,41 @@ function Prepare-Ookla {
         Set-Content $first '1.3.0'
     }
 }
+function Server-List($ip4){
+    foreach($fmt in 'json','human-readable'){
+        $argsList=@('-L','-i',$ip4,'-f',$fmt)
+        $file="$root/list-$fmt.txt"
+        $list=Start-Process -FilePath $exe -ArgumentList $argsList -RedirectStandardOutput $file -RedirectStandardError "$root/list.err" -NoNewWindow -PassThru
+        if(!$list.WaitForExit(30000)){$list.Kill();continue}
+        $list.WaitForExit()
+        $raw=Get-Content $file -Raw -Encoding UTF8
+        if(!$raw){continue}
+        $entries=@()
+        try{
+            $res=ConvertFrom-Json -InputObject $raw
+            if($res.PSObject.Properties['servers']){$entries=@($res.servers)}else{$entries=@($res)}
+            $entries=@($entries|Where-Object {$_.PSObject.Properties['id'] -and $_.id -match '^[1-9][0-9]{0,8}$'})
+        }catch{$entries=@()}
+        if(!$entries.Count){
+            foreach($line in ($raw -split '\r?\n')){
+                if($line -match '^\s*([1-9][0-9]{0,8})\s+(.+)$'){
+                    $entries+=[pscustomobject]@{id=[int]$Matches[1];name=$Matches[2].Trim();location='Lista Ookla'}
+                }
+            }
+        }
+        if($entries.Count){return $entries}
+    }
+    throw 'Sem lista da Ookla. Verifica list.err ou escolhe Usar ID (ex. 60452).'
+}
 function Discover {
     Wait-Link
     $address=@(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'})
     if($address.Count -ne 1){throw 'Seleciona uma interface com um unico IPv4 ativo.'}
     $ip4=$address[0].IPAddress
     Status 'A procurar servidores proximos da tua ligacao...'
-    $list=Start-Process -FilePath $exe -ArgumentList @('-L','-i',$ip4,'-f','json') -RedirectStandardOutput "$root/list.json" -RedirectStandardError "$root/list.err" -NoNewWindow -PassThru
-    if(!$list.WaitForExit(30000)){$list.Kill();throw 'A lista demorou demasiado. Verifica a ligacao e tenta novamente.'}
-    $list.WaitForExit()
-    $res=Get-Content "$root/list.json" -Raw -Encoding UTF8|ConvertFrom-Json
-    if(!$res -or !$res.PSObject.Properties['servers']){throw 'Sem lista JSON. Verifica a licenca da Ookla e list.err.'}
+    $near=@(Server-List $ip4)
     $pool=@()
-    foreach($sv in ($res.servers | Select-Object -First 6)){
+    foreach($sv in ($near | Select-Object -First 6)){
         try{
             $hostname=[string]$sv.host
             $port=8080
@@ -235,8 +282,8 @@ function Discover {
             $pool+=@{Server=$sv;IP=$addr;Port=$port;Times=@()}
         }catch{continue}
     }
-    if(!$pool.Count){throw 'Nao foi possivel resolver os servidores IPv4 da Ookla.'}
-    for($i=0;$i -lt 9;$i++){
+
+    for($i=0;$i -lt 9 -and $pool.Count;$i++){
         Status "Sondagem TCP $($i+1)/9 em $($pool.Count) destinos"
         foreach($c in $pool){
             if(Test-Path "$root/stop"){throw 'Pesquisa cancelada.'}
@@ -259,10 +306,15 @@ function Discover {
         $med=Median $times
         $mad=Median @($times|ForEach-Object {[math]::Abs($_-$med)})
         $cost=$med+4*$mad+($times[-1]-$med)*0.4+($times.Count-8)*(-100)
-        [pscustomobject]@{Id=[int]$c.Server.id;Nome=$c.Server.name;Local=$c.Server.location;TCPms=$med;MAD=$mad;Amostras=$n;Custo=[math]::Round($cost,3);Interface=$index;IPv4=$ip4}
+        [pscustomobject]@{Id=[int]$c.Server.id;Nome=$c.Server.name;Local=$(if($c.Server.PSObject.Properties['location']){$c.Server.location}else{'Ookla'});TCPms=$med;MAD=$mad;Amostras=$n;Custo=[math]::Round($cost,3);Interface=$index;IPv4=$ip4}
     }
     $order=@($result | Sort-Object Custo)
-    if(!$order.Count){throw 'Nenhum destino com 6 de 8 respostas. Confirma a ligacao.'}
+    if(!$order.Count){
+        $order=@(foreach($candidate in $near){
+            $display=if($candidate.PSObject.Properties['name']){$candidate.name}else{'Ookla'}
+            [pscustomobject]@{Id=[int]$candidate.id;Nome=$display;Local='Sem sondagem';TCPms=$null;MAD=$null;Amostras=0;Custo=$null;Interface=$index;IPv4=$ip4}
+        })
+    }
     $order|Export-Csv "$root/Servidores.csv" -NoTypeInformation -Encoding UTF8 -UseCulture
     $order | ConvertTo-Json | Set-Content "$root/servers" -Encoding UTF8
     Status "Escolhido $($order[0].Nome) #$($order[0].Id) | TCP $($order[0].TCPms) ms | MAD $($order[0].MAD) ms"
@@ -314,36 +366,17 @@ function Main {
     $choice=@(Get-Content "$root/servers" -Raw|ConvertFrom-Json|ForEach-Object {$_}|Where-Object {$_.Id -eq $serverId -and $_.Interface -eq $index})
     if(!$choice.Count -or $choice[0].IPv4 -notin @(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4).IPAddress){throw 'A rede mudou. Repete a pesquisa.'}
     $start=@{On='';Rate='';Label='Original'}
-    if($mode -ne '1'){
-        if($nic.InterfaceDescription -notlike '*I225-V*'){throw 'Este modo foi preparado para Intel I225-V. Usa o teste TCP.'}
-        $start=Read-Nic
-    }
-$rounds=3
-$modes=@()
-if($mode -eq '1'){
     $rounds=1
-    $modes+=@{Name='Atual';On='';Rate=''}
-}else{
-    if($mode -in '3','4'){$levels=@($initial)}
-    $names=@($start.Options)
-    $codes=@($start.Values)
-    if(!$names.Count -or $names.Count -ne $codes.Count){throw 'Lista de taxas Intel incompleta.'}
-    for($i=0;$i -lt $names.Count;$i++){
-        $label=[string]$names[$i]
-        $value=[string]$codes[$i]
-        if($label -match '^(Off|Disabled|Desligad[oa]|Desativad[oa])$'){
-            if($mode -ne '4'){continue}
-            $label='Taxa Off (moderacao ativa)'
-        }elseif($mode -ne '4' -and $label -notmatch '^(Low|Baix[oa]|Minimum|Minimal|Lowest|M.nim[oa])$'){continue}
-        if($value -notmatch '^\d+$'){throw "Valor Intel desconhecido para $label"}
-        $modes+=@{Name=$label;On='1';Rate=$value}
+    if($mode -eq '1'){
+        $modes=@(@{Name='Atual';On='';Rate=''})
+    }else{
+        $start=Read-Nic
+        $modes=@(Get-Plan $start)
+        if($mode -eq '3'){$rounds=3}
+        if($mode -eq '4'){$levels=@($initial);$rounds=3}
     }
-    if(!$modes.Count){throw "Sem taxas compativeis: $($names -join ', ')"}
-    $modes+=@{Name='Moderacao desativada';On='0';Rate=$start.Rate}
-    foreach($m in $modes){Write-Host "$($m.Name) | Moderacao $($m.On) | Taxa $($m.Rate)"}
-
-}
 $total=$levels.Count*$modes.Count*$rounds
+if($expected -and $total -ne $expected){throw 'Opcoes da placa alteradas. Volta a selecionar a placa.'}
 Status "$total testes no servidor $serverId. Pausa de 30 s."
 $dir=Join-Path $root (Get-Date -Format 'yyyyMMdd-HHmmss')
 New-Item $dir -ItemType Directory | Out-Null

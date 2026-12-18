@@ -1,13 +1,13 @@
 # CrowMakes NetPilot
 
-**Beta 0.1.2 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
+**Beta 0.2.0 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
 
 O NetPilot mede a ligação local, escolhe um servidor próximo e compara perfis de rede com o mesmo servidor. Mostra o débito e a ocupação do CPU em ponteiros, o jitter do último teste e uma classificação calculada no computador. Não exige conta de IA.
 
 ## Abrir
 
 1. [Descarrega o NetPilot](https://github.com/1987ODIN/CrowMakes-NetPilot/archive/refs/heads/main.zip), extrai e abre **Iniciar.cmd**. Revê o código antes de aceitar a elevação. Requer Windows x64.
-2. Escolhe a placa e clica em **Procurar servidor**. Após confirmação, o NetPilot reutiliza uma cópia verificada do Speedtest CLI 1.3.0 ou descarrega o ZIP diretamente da Ookla. Verifica os hashes SHA-256 do ZIP descarregado e do executável. Guarda o CLI em `%LOCALAPPDATA%\CrowMakes\NetPilot\Ookla-1.3.0`. O CLI corre como administrador.
+2. No assistente inicial escolhe a placa e o plano e clica em **Continuar e procurar servidor**. Após confirmação, o NetPilot reutiliza uma cópia verificada do Speedtest CLI 1.3.0 ou descarrega o ZIP diretamente da Ookla. Verifica os hashes SHA-256 do ZIP descarregado e do executável. Guarda o CLI em `%LOCALAPPDATA%\CrowMakes\NetPilot\Ookla-1.3.0`. O CLI corre como administrador.
 3. Se a janela da Ookla apresentar termos, lê e decide se aceitas. O CLI é um produto separado para uso pessoal não comercial. Se a transferência falhar, [obtém o CLI oficial](https://www.speedtest.net/apps/cli) e coloca o speedtest.exe da versão 1.3.0 x64 ao lado de NetPilot.ps1 na versão extraída. O ficheiro também será verificado. **Preparar Ookla** permite fazer esta etapa separadamente.
 4. **Iniciar testes** procura automaticamente um servidor quando falta a seleção e pede confirmação antes de consumir tráfego. Se houver uma reposição pendente, a aplicação oferece recuperação. **Usar ID** permite indicar um servidor conhecido sem sondagens. Para a DIGI em Lisboa, por exemplo, usa 60452. O primeiro teste confirma o ID recebido.
 5. Começa pelo modo 1. O modo 3 permite comparar o custo da moderação de interrupções no CPU com o Auto-Tuning atual.
@@ -24,14 +24,16 @@ A política de execução é alterada apenas nos processos lançados. Não há i
 
 | Modo | Configurações | Medições | Tráfego indicativo |
 |---|---|---:|---:|
-| 1 | Cinco níveis TCP com a placa atual | 5 | 11 GB |
-| 2 | Cinco níveis TCP × três modos Intel × três rondas | 45 | 99 GB |
-| 3 | Baixo, mínimo e moderação desativada × três rondas | 9 | 20 GB |
-| 4 | Todas as taxas disponíveis e moderação desativada × três rondas | 21 com seis taxas | 46 GB |
+| Apenas TCP | Cinco níveis Windows sem mudar a placa | 5 | 11 GB |
+| TCP × placa | Todos os cruzamentos | 35* | 77 GB* |
+| TCP × placa, três rondas | Repete todos os cruzamentos | 105* | 231 GB* |
+| Só placa | Mantém TCP e varia a moderação | 21* | 46 GB* |
 
-Estimativas a 2,2 GB por medição. O tráfego real varia. A aplicação usa IPv4 e precisa de uma placa física ativa com um único endereço IPv4 válido. Os modos 2 a 4 exigem a Intel I225-V e propriedades reconhecidas. A quantidade de testes depende do controlador. A taxa Desligado com o interruptor ativo pode equivaler a desligar o interruptor. Os testes reiniciam a placa quando necessário. Evita sessões remotas e transmissões em direto.
+\* Exemplo com seis taxas e o interruptor geral desligado. O plano cruza disabled, highlyrestricted, restricted, normal e experimental com cada taxa ligada e com a moderação desligada. Se só existir um interruptor reconhecido, há dez combinações por ronda. Sem a propriedade padrão de moderação, só aparece o plano TCP. A taxa Desligado com o interruptor ativo pode equivaler a desligar o interruptor.
 
-A pesquisa consulta a lista da Ookla e mede ligações TCP a até seis destinos. Descarta a primeira amostra, exige seis de oito respostas e ordena pelo menor custo. O custo soma a mediana, quatro vezes o desvio absoluto mediano (MAD), 40% da distância ao máximo e 100 ms por falha. É uma estimativa de estabilidade inicial. Podes escolher outro candidato. O ID e o IPv4 local são verificados nos testes. Um mesmo ID não garante uma rota idêntica. Volta a pesquisar se mudares de rede.
+Estimativas a 2,2 GB por medição. O tráfego real varia. A aplicação usa IPv4 e precisa de uma placa física ativa com um único endereço IPv4 válido. Os testes reiniciam a placa quando necessário. Evita sessões remotas e transmissões em direto.
+
+A pesquisa consulta a lista da Ookla e mede ligações TCP a até seis destinos. Descarta a primeira amostra, exige seis de oito respostas e ordena pelo menor custo. O custo soma a mediana, quatro vezes o desvio absoluto mediano (MAD), 40% da distância ao máximo e 100 ms por falha. É uma estimativa de estabilidade inicial. Se não houver endereços utilizáveis ou respostas suficientes, apresenta os IDs da lista Ookla, assinala que a estabilidade não foi medida e propõe o primeiro. Se o JSON falhar, tenta a lista de texto. Podes escolher outro candidato ou usar um ID manual. O ID e o IPv4 local são verificados nos testes. Um mesmo ID não garante uma rota idêntica. Volta a pesquisar se mudares de rede.
 
 ## Interpretar os dados
 
