@@ -31,7 +31,7 @@ $script:report=''
 $script:last=''
 $script:task=''
 $form=[Windows.Forms.Form]::new()
-$form.Text='CrowMakes NetPilot   /   0.3.0 beta'
+$form.Text='CrowMakes NetPilot   /   0.3.1 beta'
 $form.ClientSize=[Drawing.Size]::new(1000,744)
 $form.AutoScroll=$true
 $form.AutoScaleMode='None'
@@ -122,9 +122,26 @@ public class NetPilotChart:Control {
     public bool Processor, Dial=true; public double Capacity=2500;
     double[] data=new double[120];
     int count;
+    // Each prefix covers an integer number of degrees. Avoid degenerate
+    // GDI+ arc sweeps when a fast link has just a few bytes of traffic.
+    static readonly PointF[][] tracks=BuildTracks();
+    static PointF[][] BuildTracks(){
+        var result=new PointF[181][];
+        var points=new PointF[181];
+        for(int i=0;i<=180;i++){
+            double a=Math.PI*(1+i/180.0);
+            points[i]=new PointF((float)(155+98*Math.Cos(a)),(float)(113+98*Math.Sin(a)));
+            if(i==0)continue;
+            result[i]=new PointF[i+1];
+            Array.Copy(points,result[i],i+1);
+        }
+        return result;
+    }
     public NetPilotChart(){DoubleBuffered=true;}
     public void ClearSeries(){count=0;Invalidate();}
     public void Push(double v){
+        if(double.IsInfinity(v) || v<0 || v>1e9)v=double.NaN;
+        if(Processor && v>100)v=100;
         Array.Copy(data,1,data,0,119);data[119]=v;count=Math.Min(120,count+1);Invalidate();
     }
     protected override void OnPaint(PaintEventArgs ev){
@@ -137,14 +154,16 @@ public class NetPilotChart:Control {
         using(var grid=new Pen(Color.FromArgb(48,72,97)))
         using(var font=new Font("Segoe UI",15,FontStyle.Bold)){
             if(Dial){
-                double limit=Processor?100:Math.Max(1,Capacity);
+                double limit=Processor?100:((Capacity>=1 && Capacity<=1e9)?Capacity:2500);
                 bool valid=count>0 && !double.IsNaN(data[119]);
                 double fraction=valid?Math.Max(0,Math.Min(1,data[119]/limit)):0;
                 using(var fmt=new StringFormat()){
                     fmt.Alignment=StringAlignment.Center;
                     grid.Width=8;line.Width=8;
-                    g.DrawArc(grid,57,15,196,196,180,180);
-                    if(fraction>0)g.DrawArc(line,57,15,196,196,180f,(float)(180*fraction));
+                    grid.LineJoin=line.LineJoin=System.Drawing.Drawing2D.LineJoin.Round;
+                    g.DrawLines(grid,tracks[180]);
+                    int degrees=(int)Math.Round(fraction*180);
+                    if(degrees>0)g.DrawLines(line,tracks[degrees]);
                     if(valid){
                         double a=Math.PI*(1+fraction);
                         line.Width=3;
@@ -598,6 +617,26 @@ if($SmokeTest){
     $view.SelectedIndex=0
     if(!$charts[0].Dial){throw 'Dial selector failed'}
     Write-Host 'Both views OK'
+    $surface=[Drawing.Bitmap]::new(310,158)
+    $probe=$charts[0]
+    $savedLimit=$probe.Capacity
+    $samples=@(0.0,1e-14,0.000064,0.001,0.004096,0.01,0.25,4,50,1250,2499.99,2500,10000,-1,[double]::NaN,[double]::PositiveInfinity)
+    try{
+        for($pass=0;$pass -lt 4096;$pass++){
+            $probe.Capacity=@(2500,10000,0,[double]::NaN)[([int][math]::Floor($pass/16)%4)]
+            $probe.Dial=(($pass%17) -ne 0)
+            $probe.Push($samples[$pass%$samples.Count])
+            $probe.DrawToBitmap($surface,$probe.ClientRectangle)
+            if(($pass%128) -eq 0){[Windows.Forms.Application]::DoEvents()}
+        }
+        $probe.Capacity=2500
+        $probe.Dial=$true
+        for($angle=0;$angle -le 180;$angle++){
+            $probe.Push(2500.0*$angle/180)
+            $probe.DrawToBitmap($surface,$probe.ClientRectangle)
+        }
+        Write-Host '4277 render passes including near-zero rates and all angles OK'
+    }finally{$surface.Dispose();$probe.Capacity=$savedLimit;$probe.ClearSeries()}
     $h0=$grid.Height
     $form.Height+=75
     if($grid.Height -le $h0){throw 'Table resize failed'}

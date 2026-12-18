@@ -12,6 +12,20 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
+          # Check the old call on this GDI+ version, separately from the fixed control.
+          Add-Type -AssemblyName System.Drawing
+          $bitmap=[Drawing.Bitmap]::new(310,158)
+          $canvas=[Drawing.Graphics]::FromImage($bitmap)
+          $canvas.SmoothingMode='AntiAlias'
+          $pen=[Drawing.Pen]::new([Drawing.Color]::Blue,8)
+          try{
+              $failures=0
+              foreach($mbps in @(1e-12,0.000064,0.000512,0.002,0.004096,0.006,0.01,0.1,1,100)){
+                  try{$canvas.DrawArc($pen,57,15,196,196,180.0,[single](180*$mbps/2500))}
+                  catch{Write-Host "Legacy arc $mbps Mbps - $($_.Exception.GetBaseException().GetType().Name)";$failures++}
+              }
+              Write-Host "Legacy failures = $failures"
+          }finally{$pen.Dispose();$canvas.Dispose();$bitmap.Dispose()}
           & .\NetPilot.ps1 -SmokeTest
           $root=Join-Path $env:RUNNER_TEMP NetPilot
           [void][IO.Directory]::CreateDirectory($root)

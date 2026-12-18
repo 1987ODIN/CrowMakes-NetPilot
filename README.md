@@ -1,8 +1,10 @@
 # CrowMakes NetPilot
 
-**Beta 0.3.0 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
+**Beta 0.3.1 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
 
 O NetPilot mede a ligação local, escolhe um servidor próximo e compara perfis de rede com o mesmo servidor. Mostra o débito e a ocupação do CPU em ponteiros ou gráficos, o jitter do último teste e uma classificação calculada no computador. Não exige conta de IA.
+
+A versão 0.3.1 substitui o desenho de arcos por segmentos pré-calculados. O teste Windows cobre 4 277 desenhos, incluindo tráfego quase nulo e mudanças de escala.
 
 ## Abrir
 
