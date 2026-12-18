@@ -1,12 +1,12 @@
 # NetPilot bootstrap. Downloads only the two PowerShell files. No telemetry.
 & {
     $ErrorActionPreference='Stop'
-    $folder=Join-Path $env:LOCALAPPDATA 'CrowMakes\NetPilot\app-0.1.0'
+    $folder=Join-Path $env:LOCALAPPDATA 'CrowMakes\NetPilot\app-0.1.1'
     [IO.Directory]::CreateDirectory($folder)|Out-Null
     $base='https://raw.githubusercontent.com/1987ODIN/CrowMakes-NetPilot/main'
     $files=@{
-        'NetPilot.ps1'='d14e736fa57f45cd0a1dc91eb46e46bc2a1ed2d983fe44edd2facd1426832b62'
-        'Engine.ps1'='cfb56ab231ba26a993bdd02adb67aae385d688e984935ffccd7edf377d082601'
+        'NetPilot.ps1'='eb00101cfd646abcf31a7d61d6d4840f383bd436d35c868af185148847f5f522'
+        'Engine.ps1'='feddbd0dd0b7702a2078a54120524cae2d11fd09cd7462213f57b421786385dd'
     }
     foreach($name in $files.Keys){
         $path=Join-Path $folder $name

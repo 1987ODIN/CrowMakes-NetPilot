@@ -1,14 +1,14 @@
 # CrowMakes NetPilot
 
-**Beta 0.1.0 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
+**Beta 0.1.1 · Windows 10/11 · Windows PowerShell 5.1 · Interface em português**
 
 O NetPilot mede a ligação local, escolhe um servidor próximo e compara perfis de rede com o mesmo servidor. Mostra o débito e a ocupação do CPU em ponteiros, o jitter do último teste e uma classificação calculada no computador. Não exige conta de IA.
 
 ## Abrir
 
-1. Obtém o [Speedtest CLI oficial da Ookla](https://www.speedtest.net/apps/cli) para Windows. Extrai o ZIP e executa o CLI uma vez para rever os termos e concluir a configuração. O executável é um produto separado e tem termos de utilização próprios.
-2. [Descarrega o NetPilot](https://github.com/1987ODIN/CrowMakes-NetPilot/archive/refs/heads/main.zip), extrai e abre **Iniciar.cmd**. Revê os scripts antes de aceitar a elevação. O executável Ookla selecionado também será executado como administrador.
-3. Escolhe a placa, carrega em **Procurar servidor** e indica o speedtest.exe da Ookla se for pedido. Se já o tens na pasta padrão da versão 1.3.0 no Ambiente de Trabalho, confirma o caminho.
+1. [Descarrega o NetPilot](https://github.com/1987ODIN/CrowMakes-NetPilot/archive/refs/heads/main.zip), extrai e abre **Iniciar.cmd**. Revê o código antes de aceitar a elevação. Requer Windows x64.
+2. Escolhe a placa e clica em **Procurar servidor**. Após confirmação, o NetPilot reutiliza uma cópia verificada do Speedtest CLI 1.3.0 ou descarrega o ZIP diretamente da Ookla. Verifica os hashes SHA-256 do ZIP descarregado e do executável. Guarda o CLI em `%LOCALAPPDATA%\CrowMakes\NetPilot\Ookla-1.3.0`. O CLI corre como administrador.
+3. Se a janela da Ookla apresentar termos, lê e decide se aceitas. O CLI é um produto separado para uso pessoal não comercial. Se a transferência falhar, [obtém o CLI oficial](https://www.speedtest.net/apps/cli) e coloca o speedtest.exe da versão 1.3.0 x64 ao lado de NetPilot.ps1 na versão extraída. O ficheiro também será verificado. **Preparar Ookla** permite fazer esta etapa separadamente.
 4. Começa pelo modo 1. O modo 3 permite comparar o custo da moderação de interrupções no CPU com o Auto-Tuning atual.
 
 Em alternativa, depois de rever [start.ps1](start.ps1), executa no Windows PowerShell. Este comando executa código remoto da versão atual do repositório. O iniciador verifica os hashes dos dois scripts descarregados. Os hashes estão no próprio iniciador e não substituem uma assinatura independente.

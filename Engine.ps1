@@ -116,6 +116,7 @@ function Collect-Run {
     $samples=@()
     Sample-Cpu 'Base'
     for($i=0;$i -lt 4;$i++){Start-Sleep -Milliseconds 1000;$samples+=@(Sample-Cpu 'Base')}
+    if(!(Valid-Ookla $exe)){throw 'Speedtest modificado ou em falta. Repete a pesquisa.'}
     $path="$dir\$k.json"
     $job=Start-Process -FilePath $exe -ArgumentList @('-s',$serverId,'-i',$ip[0].IPAddress,'-f','json','--progress=no') -RedirectStandardOutput $path -RedirectStandardError "$dir\$k-erro.txt" -NoNewWindow -PassThru
     try{
@@ -161,6 +162,55 @@ function Measure-Run($k,$profile,$round){
     if($v.PSObject.Properties['packetLoss']){$loss=$v.packetLoss}
     [pscustomobject]@{Perfil=$profile;Ronda=$round;Hora=$v.timestamp;Down=[math]::Round($v.download.bandwidth*8/1e6,2);Up=[math]::Round($v.upload.bandwidth*8/1e6,2);Idle=$p.latency;PingDL=$d.iqm;PingUL=$u.iqm;JIdle=$p.jitter;JDL=$d.jitter;JUL=$u.jitter;PicoDL=$d.high;PicoUL=$u.high;Extra=[math]::Max(0.0,([math]::Max([double]$d.iqm,[double]$u.iqm)-$p.latency));JitterMax=($p.jitter,$d.jitter,$u.jitter|Measure-Object -Maximum).Maximum;Loss=$loss;URL=$v.result.url;CPUBase=Mean-Field $base CPU;CPUDL=Mean-Field $dl CPU;CPUUL=Mean-Field $ul CPU;NucleoPico=$peak;DPCUL=Mean-Field $ul DPC;IRQUL=Mean-Field $ul IRQ;OBSBase=Mean-Field $base OBS;OBSUL=Mean-Field $ul OBS;AmostrasUL=$ul.Count;AmostrasDL=$dl.Count}
 }
+function Valid-Ookla([string]$path){
+    return ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq 'dda7a5f1283b1cd535645412a1b2fe36abc7d95e6d671553e741dd370a06c939')
+}
+function Install-Ookla {
+    if(![Environment]::Is64BitOperatingSystem){throw 'Esta versao requer Windows x64.'}
+    if(Valid-Ookla $exe){return}
+    $folder=Split-Path $exe
+    [void][IO.Directory]::CreateDirectory($folder)
+    $tmp=Join-Path $folder ([guid]::NewGuid().ToString())
+    [void][IO.Directory]::CreateDirectory($tmp)
+    try{
+        $zip=Join-Path $tmp 'ookla.zip'
+        $output=Join-Path $tmp 'files'
+        $candidates=@((Join-Path $PSScriptRoot 'speedtest.exe'))
+        $desktop=[Environment]::GetFolderPath('Desktop')
+        if($desktop){$candidates+=Join-Path $desktop 'ookla-speedtest-1.3.0-win64\speedtest.exe'}
+        $source=$null
+        foreach($candidate in $candidates){
+            if(Valid-Ookla $candidate){$source=$candidate;break}
+        }
+        if(!$source){
+            Status 'A descarregar Speedtest CLI 1.3.0 diretamente de install.speedtest.net...'
+            $ProgressPreference='SilentlyContinue'
+            [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://install.speedtest.net/app/cli/ookla-speedtest-1.3.0-win64.zip' -OutFile $zip -TimeoutSec 60
+            if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '6607af8f02d293e735b96d0eb25275f990bd28e8a847a3719d72decc9bf8f10f'){throw 'SHA-256 do ZIP inesperado. Transferencia rejeitada.'}
+            Expand-Archive -LiteralPath $zip -DestinationPath $output
+            $source=Join-Path $output 'speedtest.exe'
+            Copy-Item -LiteralPath (Join-Path $output 'speedtest.md') -Destination $folder -Force
+        }
+        if(!(Valid-Ookla $source)){throw 'O executavel da Ookla falhou a verificacao.'}
+        Copy-Item -LiteralPath $source -Destination $exe -Force
+        if(!(Valid-Ookla $exe)){throw 'Falha ao confirmar a copia do Speedtest.'}
+        Status 'Speedtest CLI 1.3.0 verificado.'
+    }finally{Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue}
+}
+function Prepare-Ookla {
+    Install-Ookla
+    $first=Join-Path (Split-Path $exe) 'configured'
+    if(!(Test-Path $first)){
+        Status 'Na janela da Ookla, le os termos e decide se aceitas. Fecha essa janela para cancelar.'
+        $lic=Start-Process -FilePath $exe -ArgumentList '-L' -WindowStyle Normal -PassThru
+        while(!$lic.WaitForExit(500)){
+            if(Test-Path "$root/stop"){$lic.Kill();throw 'Configuracao cancelada.'}
+        }
+        if($lic.ExitCode -ne 0){throw 'A Ookla nao concluiu a configuracao. Verifica a ligacao e os termos.'}
+        Set-Content $first '1.3.0'
+    }
+}
 function Discover {
     Wait-Link
     $address=@(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'})
@@ -168,7 +218,7 @@ function Discover {
     $ip4=$address[0].IPAddress
     Status 'A procurar servidores proximos da tua ligacao...'
     $list=Start-Process -FilePath $exe -ArgumentList @('-L','-i',$ip4,'-f','json') -RedirectStandardOutput "$root/list.json" -RedirectStandardError "$root/list.err" -NoNewWindow -PassThru
-    if(!$list.WaitForExit(30000)){$list.Kill();throw 'A lista demorou demasiado. Executa o CLI da Ookla manualmente para verificar a licenca.'}
+    if(!$list.WaitForExit(30000)){$list.Kill();throw 'A lista demorou demasiado. Verifica a ligacao e tenta novamente.'}
     $list.WaitForExit()
     $res=Get-Content "$root/list.json" -Raw -Encoding UTF8|ConvertFrom-Json
     if(!$res -or !$res.PSObject.Properties['servers']){throw 'Sem lista JSON. Verifica a licenca da Ookla e list.err.'}
@@ -219,7 +269,12 @@ function Main {
     if($mode -in 'auto','normal','disabled' -and (Test-Path $backup)){Status 'Recuperacao pendente'}
     if(Test-Path $backup){Restore-State;return}
     if($mode -eq 'restore'){return}
-    if($mode -eq 'scan'){Discover;return}
+    if($mode -in 'setup','scan'){
+        Prepare-Ookla
+        if($mode -eq 'setup'){Status 'Speedtest pronto. Clica em Procurar servidor.';return}
+        Discover
+        return
+    }
     $initial=Read-Level
     if($mode -in 'auto','normal','disabled'){
         if($game -notmatch '^[a-zA-Z0-9._ -]{1,60}$'){throw 'Nome de processo invalido'}
@@ -315,4 +370,5 @@ try{
     }
 }
 }
+if($mode -eq 'library'){return}
 try{Main}catch{Status "ERRO $($_.InvocationInfo.ScriptLineNumber) - $($_.Exception.Message)";exit 1}

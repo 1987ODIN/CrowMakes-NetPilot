@@ -1,0 +1,27 @@
+name: Windows NetPilot
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows PowerShell 5.1 - startup, graphical controls and download
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & .\NetPilot.ps1 -SmokeTest
+          $root=Join-Path $env:RUNNER_TEMP NetPilot
+          [void][IO.Directory]::CreateDirectory($root)
+          $exe=Join-Path $root 'ookla\speedtest.exe'
+          . .\Engine.ps1 -root $root -exe $exe -mode library
+          Install-Ookla
+          if(!(Valid-Ookla $exe)){throw 'Invalid hash'}
+          $time=(Get-Item $exe).LastWriteTimeUtc
+          Install-Ookla
+          if((Get-Item $exe).LastWriteTimeUtc -ne $time){throw 'cache'}
+          Add-Content $exe 'corrupt'
+          if(Valid-Ookla $exe){throw 'tamper'}
+          Write-Host 'Download, cache, tamper detection OK'

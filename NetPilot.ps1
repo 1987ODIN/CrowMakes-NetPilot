@@ -1,19 +1,28 @@
 ﻿#requires -Version 5.1
+param([switch]$SmokeTest)
 $ErrorActionPreference='Stop'
+trap {
+    $msg=$_.Exception.Message + [Environment]::NewLine + $_.InvocationInfo.PositionMessage
+    if($SmokeTest){throw $msg}
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][Windows.Forms.MessageBox]::Show($msg,'NetPilot - erro de arranque')
+    exit 1
+}
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 $psbin="$PSHOME\powershell.exe"
 $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if(!$admin){
+if(!$admin -and !$SmokeTest){
     Start-Process $psbin -Verb RunAs -ArgumentList "-NoProfile -STA -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     return
 }
 $guard=[Threading.Mutex]::new($false,'Local\CrowMakesNetPilot1')
-if(!$guard.WaitOne(0)){return}
+try{$locked=$guard.WaitOne(0)}catch [Threading.AbandonedMutexException]{$locked=$true}
+if(!$locked){[void][Windows.Forms.MessageBox]::Show('O NetPilot já está aberto.');return}
 $root=Join-Path $env:LOCALAPPDATA 'CrowMakes\NetPilot'
 [IO.Directory]::CreateDirectory($root)|Out-Null
 $engine=Join-Path $PSScriptRoot 'Engine.ps1'
-$script:exe=Join-Path ([Environment]::GetFolderPath('Desktop')) 'ookla-speedtest-1.3.0-win64\speedtest.exe'
+$script:exe=Join-Path $root 'Ookla-1.3.0\speedtest.exe'
 $script:worker=$null
 $script:closeAfter=$false
 $script:report=''
@@ -21,7 +30,7 @@ $script:values=@(0,0,0)
 $script:last=''
 $script:task=''
 $form=[Windows.Forms.Form]::new()
-$form.Text='CrowMakes NetPilot   /   0.1.0 beta'
+$form.Text='CrowMakes NetPilot   /   0.1.1 beta'
 $form.ClientSize=[Drawing.Size]::new(1000,744)
 $form.AutoScroll=$true
 $form.AutoScaleMode='None'
@@ -32,7 +41,7 @@ $form.Font=[Drawing.Font]::new('Segoe UI',10)
 function UI($type,$x,$y,$w,$h,$txt=''){
     $o=New-Object "System.Windows.Forms.$type"
     $o.SetBounds($x,$y,$w,$h)
-    $o.Text=$txt
+    if($txt){$o.Text=$txt}
     $o.ForeColor='#EDF5FF'
     if($type -ne 'Label'){
         $o.BackColor='#192D44'
@@ -103,7 +112,7 @@ $go.BackColor='#116760'
 $stop=UI Button 551 354 184 32 'Parar e repor'
 $stop.BackColor='#813E48'
 $restore=UI Button 745 354 231 32 'Recuperar após interrupção'
-$state=UI Label 26 397 950 42 'Pronto. Usa a aplicação oficial Speedtest CLI da Ookla. A primeira pesquisa usa sondagens TCP leves.'
+$state=UI Label 26 397 950 42 'Procurar servidor prepara automaticamente o Speedtest oficial da Ookla e verifica os ficheiros.'
 $grid=UI DataGridView 26 441 950 165
 $grid.ReadOnly=$true
 $grid.AllowUserToAddRows=$false
@@ -116,18 +125,18 @@ foreach($name in 'Perfil','N','DL Mbps','UL Mbps','+ms','Jit. ms','CPU DL','CPU 
 $grid.Columns[0].FillWeight=260
 $grid.Columns[1].FillWeight=42
 $info=UI Label 26 622 950 26 'Perfis temporários   /   Mudam o Auto-Tuning TCP de todo o Windows. Parar ou fechar repõe o valor anterior.'
-$game=UI TextBox 26 655 164 30 'cs2.exe'
-$auto=UI Button 200 652 196 33 'Automático por jogo'
-$gaming=UI Button 406 652 175 33 'Jogo   ·   Disabled'
+$game=UI TextBox 26 655 164 30 ''
+$auto=UI Button 200 652 196 33 'Ativar por jogo'
+$gaming=UI Button 406 652 175 33 'TCP   ·   Disabled'
 $normal=UI Button 591 652 218 33 'Downloads   ·   Normal'
-$ookla=UI Button 819 652 157 33 'Obter Ookla CLI'
-$foot=UI Label 26 699 950 32 'Automático usa Disabled enquanto o jogo estiver aberto e Normal ao sair. Mantém o NetPilot aberto. Não altera a placa.'
+$ookla=UI Button 819 652 157 33 'Preparar Ookla'
+$foot=UI Label 26 699 950 32 'Opcional: escreve o nome do jogo (ex. cs2.exe) e ativa para usar Disabled ao jogar e Normal ao sair.'
 $foot.ForeColor='#ADC3DD'
 $folder.add_Click({Start-Process explorer.exe -ArgumentList "`"$root`""})
-$ookla.add_Click({Start-Process 'https://www.speedtest.net/apps/cli'})
+$ookla.add_Click({Launch 'setup'})
 $chat.add_Click({try{[Windows.Forms.Clipboard]::SetText($script:report);Start-Process 'https://chatgpt.com/';$state.Text='Relatório copiado. Cola com Ctrl+V, revê e envia se quiseres.'}catch{Note $_.Exception.Message}})
 function Busy($busy){
-    foreach($b in $ad,$find,$dest,$sel,$go,$restore,$auto,$gaming,$normal,$game){$b.Enabled=!$busy}
+    foreach($b in $ad,$find,$dest,$sel,$go,$restore,$auto,$gaming,$normal,$game,$ookla){$b.Enabled=!$busy}
     $stop.Enabled=$busy
 }
 Busy $false
@@ -143,15 +152,11 @@ function Launch($m){
         if($m -eq 'restore' -and !(Test-Path "$root/Pendente.json")){Note 'Sem recuperação pendente.';return}
         if($m -eq 'auto' -and $proc -notmatch '^[a-zA-Z0-9._ -]{1,60}$'){Note 'Indica o nome do jogo, sem a pasta.';return}
         if($m -ne 'auto'){$proc='cs2'}
-        if($m -eq 'scan'){
-            if(!(Test-Path -LiteralPath $script:exe)){
-                $dialog=[Windows.Forms.OpenFileDialog]::new()
-                $dialog.Filter='Ookla CLI|speedtest.exe'
-                if($dialog.ShowDialog() -ne 'OK'){return}
-                $script:exe=$dialog.FileName
-            }
-            if(!(Ask "Confirma a origem oficial do executável que vai correr como administrador.`n$script:exe`n`nO CLI deve ter a licença já aceite. Consultar a Ookla e sondar até seis servidores?")){return}
-            $dest.Items.Clear()
+        if($m -in 'setup','scan'){
+            $notice="O NetPilot usa o CLI oficial da Ookla para uso pessoal, não comercial. Se necessário, descarrega-o diretamente da Ookla e verifica o SHA-256. Poderá abrir uma janela para reveres os termos. O CLI será executado com permissões de administrador."
+            if($m -eq 'scan'){$notice+="`n`nConsultar a Ookla e comparar até seis servidores?"}else{$notice+="`n`nPreparar o Speedtest?"}
+            if(!(Ask $notice)){return}
+            if($m -eq 'scan'){$dest.Items.Clear()}
         }elseif($m -in '1','2','3','4'){
             if($dest.SelectedIndex -lt 0){Note 'Primeiro procura o servidor.';return}
             $sid=$script:servers[$dest.SelectedIndex].Id
@@ -237,5 +242,19 @@ $timer.add_Tick({
         if($script:worker.HasExited){Finish}
     }catch{$state.Text=$_.Exception.Message}
 })
+if($SmokeTest){
+    $form.Show()
+    [Windows.Forms.Application]::DoEvents()
+    $script:values=@(100,300,50)
+    $img=[Drawing.Bitmap]::new($form.Width,$form.Height)
+    $form.DrawToBitmap($img,$form.ClientRectangle)
+    if($gauges.Count -ne 3 -or $grid.Columns.Count -ne 10 -or $sel.Items.Count -ne 4){throw 'Incomplete form'}
+    $img.Dispose()
+    $form.Close()
+    $guard.ReleaseMutex()
+    $guard.Dispose()
+    Write-Host 'NetPilot window, controls and gauge rendering OK'
+    return
+}
 $timer.Start()
 try{[void]$form.ShowDialog()}finally{$timer.Stop();$guard.ReleaseMutex();$guard.Dispose()}
