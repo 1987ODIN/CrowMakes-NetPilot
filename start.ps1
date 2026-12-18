@@ -5,7 +5,7 @@
     [IO.Directory]::CreateDirectory($folder)|Out-Null
     $base='https://raw.githubusercontent.com/1987ODIN/CrowMakes-NetPilot/main'
     $files=@{
-        'NetPilot.ps1'='eca8c539eb61b7656537bf5d495c0452c360c3d0be1a74aece3a19b92b242323'
+        'NetPilot.ps1'='8731936c859caaae058f6167af339377b60251e54e380a8b199e5d418d07e8b7'
         'Engine.ps1'='6c3adba02a1b657bd3a4f99f27f4d24ce82425c3a7b94a7eb51cf47ae0fedcd6'
     }
     foreach($name in $files.Keys){
@@ -18,5 +18,9 @@
         }finally{Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
     }
     $entry=Join-Path $folder 'NetPilot.ps1'
-    Start-Process powershell.exe -ArgumentList "-NoProfile -STA -ExecutionPolicy Bypass -File `"$entry`""
+    $opts=@{WindowStyle='Hidden'}
+    if(!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+        $opts.Verb='RunAs'
+    }
+    Start-Process powershell.exe @opts -ArgumentList "-WindowStyle Hidden -NoProfile -STA -ExecutionPolicy Bypass -File `"$entry`""
 }

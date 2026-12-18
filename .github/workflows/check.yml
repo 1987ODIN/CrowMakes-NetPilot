@@ -32,7 +32,7 @@ jobs:
           $url="https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA"
           $boot=Invoke-RestMethod "$url/start.ps1"
           $boot=$boot.Replace('/main',"/$env:GITHUB_SHA")
-          $boot=$boot.Replace('Start-Process powershell.exe -ArgumentList','Start-Process powershell.exe -Wait -PassThru -ArgumentList')
+          $boot=$boot.Replace('Start-Process powershell.exe @opts -ArgumentList','Start-Process powershell.exe @opts -Wait -PassThru -ArgumentList')
           $boot=$boot.Replace('$entry`""','$entry`" -SmokeTest"')
           if(!$boot.Contains(' -SmokeTest')){throw 'Missing UI smoke switch'}
           $child=Invoke-Expression $boot

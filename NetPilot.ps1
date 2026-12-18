@@ -14,7 +14,7 @@ if($SmokeTest){[Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.F
 $psbin="$PSHOME\powershell.exe"
 $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if(!$admin -and !$SmokeTest){
-    Start-Process $psbin -Verb RunAs -ArgumentList "-NoProfile -STA -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    Start-Process $psbin -Verb RunAs -WindowStyle Hidden -ArgumentList "-WindowStyle Hidden -NoProfile -STA -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     return
 }
 $guard=[Threading.Mutex]::new($false,'Local\CrowMakesNetPilot1')
