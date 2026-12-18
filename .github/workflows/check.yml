@@ -40,6 +40,68 @@ jobs:
           Add-Content $exe 'corrupt'
           if(Valid-Ookla $exe){throw 'tamper'}
           Write-Host 'Download, cache, tamper detection OK'
+      - name: Click Start, launch real engine with simulated measurements
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $testDir=Join-Path $env:RUNNER_TEMP 'Teste NetPilot'
+          [void][IO.Directory]::CreateDirectory($testDir)
+          $testCard=Get-NetAdapter | Where-Object Status -eq Up | Select-Object -First 1
+          if(!$testCard){throw 'No test adapter'}
+          $code=Get-Content .\NetPilot.ps1 -Raw
+          $code=$code.Replace('Get-NetAdapter -Physical','Get-NetAdapter').Replace('if($SmokeTest){','if($SmokeTest){')
+          $flow=@'
+          function Ask($msg){Write-Host $msg;return $true}
+          function Note($msg){throw $msg}
+          $root=$PSScriptRoot
+          $form.Show()
+          $ad.SelectedIndex=0
+          Refresh-Plans
+          $sel.SelectedIndex=0
+          $timer.Start()
+          $go.PerformClick()
+          $timeout=[Diagnostics.Stopwatch]::StartNew()
+          while($script:worker -and $timeout.Elapsed.TotalSeconds -lt 55){
+              [Windows.Forms.Application]::DoEvents()
+              Start-Sleep -Milliseconds 35
+          }
+          Write-Host "UI result $($state.Text)"
+          if(Test-Path "$root/status"){Get-Content "$root/status"}
+          if(Test-Path "$root/engine.err"){Get-Content "$root/engine.err"}
+          if($grid.Rows.Count -ne 5 -or !$chat.Enabled -or $script:worker -or (Test-Path "$root/Pendente.json")){throw 'Start button test failed'}
+          Write-Host 'Click to 5 completed rows OK'
+          $timer.Stop()
+          $form.Close()
+          $guard.ReleaseMutex()
+          $guard.Dispose()
+          return
+          '@
+          $code=$code.Replace("`r`n","`n")
+          $mark=$code.IndexOf('if($SmokeTest){'+[char]10+'    $form.Show()')
+          if($mark -lt 0){throw 'Test marker missing'}
+          $code=$code.Substring(0,$mark)+$flow
+          $code|Set-Content "$testDir\UI.ps1" -Encoding UTF8
+          $engineCode=Get-Content .\Engine.ps1 -Raw
+          $fake=@'
+          function Prepare-Ookla {}
+          function Discover {
+              $addr=Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 | Select-Object -First 1
+              [pscustomobject]@{Id=123;Nome='Fake';Local='Test';TCPms=1.5;MAD=0.1;Interface=$index;IPv4=$addr.IPAddress}|ConvertTo-Json|Set-Content "$root/servers" -Encoding UTF8
+          }
+          function Set-Level($level){}
+          function Set-Nic($on,$rate){throw 'Unexpected adapter change'}
+          function Start-Sleep {}
+          function Valid-Ookla($path){return $true}
+          function Start-Process {
+              param($FilePath,$ArgumentList,$RedirectStandardOutput,$RedirectStandardError,[switch]$NoNewWindow,[switch]$PassThru)
+              $result=@{type='result';server=@{id=123};interface=@{internalIp=$ip[0].IPAddress};timestamp='test';ping=@{latency=1.4;jitter=0.1};download=@{bandwidth=1000000;latency=@{iqm=2;jitter=0.2;high=4}};upload=@{bandwidth=1000000;latency=@{iqm=3;jitter=0.2;high=5}};packetLoss=0;result=@{url='test'}}
+              $result | ConvertTo-Json -Depth 6 | Set-Content $RedirectStandardOutput
+              return [Diagnostics.Process]::Start('cmd.exe','/c exit 0')
+          }
+          '@
+          $engineCode=$engineCode.Replace('try{Main;',($fake+[Environment]::NewLine+'try{Main;'))
+          $engineCode|Set-Content "$testDir\Engine.ps1" -Encoding UTF8
+          & "$testDir\UI.ps1" -SmokeTest
       - name: Run bootstrap from the exact test commit
         shell: powershell
         run: |
