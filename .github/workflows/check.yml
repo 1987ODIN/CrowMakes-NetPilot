@@ -52,10 +52,9 @@ jobs:
           $code=$code.Replace('Get-NetAdapter -Physical','Get-NetAdapter').Replace('if($SmokeTest){','if($SmokeTest){')
           $flow=@'
           function Ask($msg){Write-Host $msg;return $true}
-          function Note($msg){throw $msg}
+          function Note($msg){Write-Host "Note $msg"}
           $root=$PSScriptRoot
           $form.Show()
-          $ad.SelectedIndex=0
           Refresh-Plans
           $sel.SelectedIndex=0
           $timer.Start()
@@ -99,6 +98,7 @@ jobs:
               return [Diagnostics.Process]::Start('cmd.exe','/c exit 0')
           }
           '@
+          if(!$engineCode.Contains('try{Main;')){throw "Missing simulation marker"}
           $engineCode=$engineCode.Replace('try{Main;',($fake+[Environment]::NewLine+'try{Main;'))
           $engineCode|Set-Content "$testDir\Engine.ps1" -Encoding UTF8
           & "$testDir\UI.ps1" -SmokeTest

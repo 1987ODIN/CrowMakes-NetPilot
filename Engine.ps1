@@ -178,6 +178,7 @@ function Mean-Field($list,$field){
     if($vals.Count){return [math]::Round(($vals|Measure-Object -Property $field -Average).Average,2)}
 }
 function Collect-Run {
+    Status "[$k/$total] A medir CPU em repouso durante 4 segundos..."
     Init-Sampler
     $tracker=@{Prev=$null;ObsApps=@(Get-Process -Name obs64,obs32 -ErrorAction SilentlyContinue)}
     $samples=@()
@@ -185,6 +186,7 @@ function Collect-Run {
     for($i=0;$i -lt 4;$i++){Start-Sleep -Milliseconds 1000;$samples+=@(Sample-Cpu 'Base')}
     if(!(Valid-Ookla $exe)){throw 'Speedtest modificado ou em falta. Repete a pesquisa.'}
     $path="$dir\$k.json"
+    Status "[$k/$total] Speedtest em curso no servidor $serverId..."
     $job=Start-Process -FilePath $exe -ArgumentList @('-s',$serverId,'-i',$ip[0].IPAddress,'-f','json','--progress=no') -RedirectStandardOutput $path -RedirectStandardError "$dir\$k-erro.txt" -NoNewWindow -PassThru
     try{
         [IO.File]::WriteAllText("$root/ookpid",[string]$job.Id)
@@ -204,8 +206,12 @@ function Collect-Run {
         foreach($o in $tracker.ObsApps){$o.Dispose()}
         $samples | Export-Csv "$dir\CPU.csv" -Append -UseCulture -NoTypeInformation -Encoding UTF8
     }
-    $json=Get-Content $path -Raw | ConvertFrom-Json
-    if(!$json -or $json.type -ne 'result'){throw "Falha Ookla, consulta $k-erro.txt"}
+    $json=$null
+    try{$json=Get-Content $path -Raw | ConvertFrom-Json}catch{}
+    if(!$json -or !$json.PSObject.Properties['type'] -or $json.type -ne 'result'){
+        $detail=Get-Content "$dir/$k-erro.txt" -Tail 2 -ErrorAction SilentlyContinue
+        throw "Falha no servidor $serverId. $detail Consulta $k-erro.txt ou escolhe outro servidor."
+    }
     return @{Data=$json;Samples=$samples}
 }
 function Measure-Run($k,$profile,$round){
@@ -273,10 +279,13 @@ function Prepare-Ookla {
     if(!(Test-Path $first)){
         Status 'Na janela da Ookla, le os termos e decide se aceitas. Fecha essa janela para cancelar.'
         $lic=Start-Process -FilePath $exe -ArgumentList '-L' -WindowStyle Normal -PassThru
+        $watch=[Diagnostics.Stopwatch]::StartNew()
         while(!$lic.WaitForExit(500)){
+            if($watch.Elapsed.TotalSeconds -gt 120){$lic.Kill();throw 'A janela da Ookla nao respondeu. Verifica os termos no Speedtest CLI.'}
             if(Test-Path "$root/stop"){$lic.Kill();throw 'Configuracao cancelada.'}
         }
-        if($lic.ExitCode -ne 0){throw 'A Ookla nao concluiu a configuracao. Verifica a ligacao e os termos.'}
+        $lic.WaitForExit()
+        if($null -ne $lic.ExitCode -and $lic.ExitCode -ne 0){throw 'A Ookla nao concluiu a configuracao. Verifica a ligacao e os termos.'}
         Set-Content $first '1.3.0'
     }
 }
@@ -365,10 +374,16 @@ function Discover {
     Status "Escolhido $($order[0].Nome) #$($order[0].Id) | TCP $($order[0].TCPms) ms | MAD $($order[0].MAD) ms"
 }
 function Main {
+    Status "A verificar a placa de rede ($index)..."
     $nic=Get-NetAdapter -InterfaceIndex $index
     if($cardGuid -and ([guid]$cardGuid -ne [guid]$nic.InterfaceGuid)){throw 'A placa mudou. Abre o assistente novamente.'}
     if(Test-Path $backup){Restore-State;return}
     if($mode -eq 'restore'){return}
+    if($mode -in 'scan','manual','1','2','3','4'){
+        Status 'A verificar o IPv4 da placa selecionada...'
+        $ready=@(Get-NetIPAddress -InterfaceIndex $index -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'})
+        if($ready.Count -ne 1){throw "Placa $($nic.Name) com $($ready.Count) enderecos IPv4 utilizaveis. Seleciona uma placa com um unico IPv4 ativo."}
+    }
     if($mode -in 'setup','scan','manual'){
         if($mode -eq 'manual'){
             if($serverId -lt 1){throw 'ID invalido'}
@@ -385,6 +400,7 @@ function Main {
         Discover
         return
     }
+    Status "A confirmar o Auto-Tuning TCP..."
     $initial=Read-Level
     if($mode -in 'driver','undo'){
         $state=Read-Nic
@@ -443,7 +459,7 @@ try{
             $sequence=if($k -eq 0){$levels}else{$levels|Get-Random -Count $levels.Count}
             foreach($level in $sequence){
                 if($k -gt 0){
-                    Write-Host 'Pausa 30 s. Prima S para terminar.'
+                    Status 'Pausa de 30 segundos entre os testes.'
                     for($t=0;$t -lt 30;$t++){
                         if(Test-Path "$root/stop"){break runs}
                         Start-Sleep 1
@@ -471,4 +487,9 @@ try{
 }
 }
 if($mode -eq 'library'){return}
-try{Main;Set-Content "$root/done" 'ok'}catch{Status "ERRO $($_.InvocationInfo.ScriptLineNumber) - $($_.Exception.Message)";exit 1}
+try{Main;Set-Content "$root/done" 'ok'}catch{
+    $reason=$_.Exception.Message -replace '[\r\n]+',' '
+    Status "ERRO $($_.InvocationInfo.ScriptLineNumber) - $reason"
+    [Console]::Error.WriteLine($_.ScriptStackTrace)
+    exit 1
+}

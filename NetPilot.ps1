@@ -31,7 +31,7 @@ $script:report=''
 $script:last=''
 $script:task=''
 $form=[Windows.Forms.Form]::new()
-$form.Text='CrowMakes NetPilot   /   0.3.1 beta'
+$form.Text='CrowMakes NetPilot   /   0.3.2 beta'
 $form.ClientSize=[Drawing.Size]::new(1000,744)
 $form.AutoScroll=$true
 $form.AutoScaleMode='None'
@@ -81,7 +81,13 @@ $manual=UI Button 874 84 102 32 'Usar ID'
 $cards=@(Get-NetAdapter -Physical|Where-Object Status -eq 'Up'|Sort-Object LinkSpeed -Descending)
 if($SmokeTest -and !$cards.Count){$cards=@([pscustomobject]@{Name='Test';InterfaceGuid='';LinkSpeed='1 Gbps';InterfaceDescription='Simulation';ifIndex=999999;ReceiveLinkSpeed=1e9})}
 foreach($a in $cards){[void]$ad.Items.Add("$($a.Name)  ·  $($a.LinkSpeed)  ·  $($a.InterfaceDescription)")}
-if($cards.Count){$ad.SelectedIndex=0}
+if($cards.Count){
+    $ad.SelectedIndex=0
+    $preferred=@(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*'})
+    for($i=0;$i -lt $cards.Count;$i++){
+        if(@($preferred | Where-Object InterfaceIndex -eq $cards[$i].ifIndex).Count -eq 1){$ad.SelectedIndex=$i;break}
+    }
+}
 $ad.DropDownWidth=550
 
 Add-Type -ReferencedAssemblies System.Drawing,System.Windows.Forms,System -TypeDefinition @'
@@ -488,7 +494,7 @@ function Show-Servers {
 }
 function Launch($m){
     try{
-        if($script:worker){return}
+        if($script:worker){$state.Text='Já existe uma operação em curso.';return}
         if($ad.SelectedIndex -lt 0){Note 'Liga uma placa física e volta a abrir a aplicação.';return}
         $card=$cards[$ad.SelectedIndex]
         $idx=$card.ifIndex
@@ -544,11 +550,21 @@ function Launch($m){
         $script:resume=if($requested -ne $m){$requested}else{''}
         $script:task=$m
         $script:last=''
-        $state.Text='A iniciar...'
+        $script:changes=@{}
+        $script:elapsed=[Diagnostics.Stopwatch]::StartNew()
+        $script:last='A iniciar o motor de testes...'
+        $state.Text=$script:last
+        $state.Refresh()
+        $script:failure=''
+        $go.Text='A iniciar…'
         $arguments="-NoProfile -ExecutionPolicy Bypass -File `"$engine`" -root `"$root`" -mode $m -index $idx -exe `"$script:exe`" -serverId $sid -expected $expected -cardGuid $($card.InterfaceGuid)$driverArgs"
         $script:worker=Start-Process $psbin -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError "$root/engine.err"
         Busy $true
-    }catch{Note $_.Exception.Message}
+    }catch{
+        $go.Text='Iniciar testes'
+        $state.Text=$_.Exception.Message
+        Note $state.Text
+    }
 }
 $manual.add_Click({Launch 'manual'})
 $find.add_Click({Launch 'scan'})
@@ -564,14 +580,24 @@ $form.add_FormClosing({param($sender,$e)
     if($script:worker){$e.Cancel=$true;$script:closeAfter=$true;Halt}
 })
 function Finish {
+    if(!$script:worker.HasExited){return}
     $script:worker.WaitForExit()
     $code=$script:worker.ExitCode
     if(Test-Path "$root/done"){$code=0}else{$code=1}
+    $script:worker.Dispose()
     $script:worker=$null
+    $go.Text='Iniciar testes'
     Busy $false
     if($code -ne 0){
         $errors=@(Get-Content "$root/status" -ErrorAction SilentlyContinue|Where-Object {$_ -like 'ERRO*'})
-        if($errors.Count){$state.Text=$errors[-1]}else{$state.Text='Operação interrompida. Verifica engine.err nos resultados locais.'}
+        $reason=if($errors.Count){$errors[-1]}else{Get-Content "$root/engine.err" -Raw -ErrorAction SilentlyContinue}
+        if(!$reason){$reason='O motor terminou sem confirmar a operação.'}
+        $state.Text=$reason
+        if(!(Test-Path "$root/stop")){
+            $script:failure="Operação $script:task · $reason`r`n`r`nÚltima etapa: $script:last"
+            Set-Content "$root/diagnostico.txt" $script:failure -Encoding UTF8
+            Note "$script:failure`r`n`r`nConsulta Resultados locais → diagnostico.txt."
+        }else{$state.Text='Operação cancelada.'}
         if(Test-Path "$root/Pendente.json"){$script:closeAfter=$false;Note 'Reposição por verificar. Seleciona a placa original e usa Recuperar após interrupção.'}
         if($script:task -eq 'scan'){$state.Text+='  |  Podes indicar o servidor em Usar ID.'}
     }elseif($script:task -in 'scan','manual'){
@@ -656,17 +682,23 @@ $script:changes=@{}
 $timer=[Windows.Forms.Timer]::new()
 $timer.Interval=500
 $timer.add_Tick({
-    Read-Costs
+    try{Read-Costs}catch{$cost.Text='Leitura do consumo indisponível'}
     if(!$script:worker){return}
+    if($script:worker.HasExited){
+        try{Finish}catch{$state.Text=$_.Exception.Message;Note $state.Text}
+        return
+    }
     try{
         $msg=Read-Changed "status"
-        if($msg -and $msg -ne $script:last){$script:last=$msg;$state.Text=$msg}
+        if($msg){$script:last=$msg}
+        $go.Text=('A executar · {0}s' -f [int]$script:elapsed.Elapsed.TotalSeconds)
+        $state.Text=$script:last
         $txt=Read-Changed "ping"
         if($txt){
             $a=$txt -split '\|'
             $line.Text="Último teste   /   Ping $($a[0]) ms     ·     Jitter em repouso $($a[1]) ms     ·     Download $($a[2]) ms     ·     Upload $($a[3]) ms"
         }
-        if($script:worker.HasExited){Finish;return}
+
         if($script:task -in '1','2','3','4' -and [IO.File]::Exists("$root/rank")){
             $stamp=[IO.File]::GetLastWriteTimeUtc("$root/rank").Ticks
             if($stamp -ne $script:seen){
